@@ -1,4 +1,6 @@
-streamlit>=1.60
-requests>=2.31
-python-dotenv>=1.0
-psycopg[binary]>=3.2
+# Streamlit Cloud UI. Pinned to the versions tested locally (Python 3.14).
+# Editing this file also makes Streamlit Cloud fully restart the app instead of hot-swapping code.
+streamlit==1.60.0
+requests==2.34.2
+python-dotenv==1.2.3
+psycopg[binary]==3.3.9
