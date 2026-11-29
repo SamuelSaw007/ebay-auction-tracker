@@ -70,7 +70,7 @@ def over_max(w):
     return bool(w.get('max_bid')) and p is not None and p > w['max_bid']
 
 
-CUR_ALIAS = {'RM': 'MYR', '$': 'USD', 'US$': 'USD', 'S$': 'SGD', 'SG$': 'SGD', 'A$': 'AUD', 'AU$': 'AUD', 'C$': 'CAD',
+CUR_ALIAS = {'RM': 'MYR', '$': '$','US$': 'USD', 'S$': 'SGD', 'SG$': 'SGD', 'A$': 'AUD', 'AU$': 'AUD', 'C$': 'CAD',
              'CA$': 'CAD', 'HK$': 'HKD', 'NZ$': 'NZD', '£': 'GBP', '€': 'EUR', '¥': 'JPY'}
 NOT_CUR = {'MAX', 'BID', 'FOR', 'AND', 'THE', 'PLS', 'TOP', 'LIM'}  # 3-letter words that aren't currency codes
 MAX_RE = re.compile(r'(?<![\w.,])(?:(?P<pre>[a-z]{1,3}\$|[a-z]{2,3}|[$£€¥])\s*[:=]?\s*)?'
@@ -268,6 +268,9 @@ def add_from_text(text, who, now):
     mx = typed = None
     if got and got[0] > 0:
         amount, cur = got
+        if cur == '$':  # bare $: USD, SGD and AUD are all "$", so don't guess
+            return (f'Which dollar? Add a currency code, e.g. <code>link max {amount:g} USD</code>'
+                    f' (or SGD, AUD). Nothing was added.')
         listing_cur = ebay.currency(it['price'])
         if cur and listing_cur and cur != listing_cur:
             try:  # shortcut: converted once, at today's rate; re-paste the link to refresh it

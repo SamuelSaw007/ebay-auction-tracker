@@ -4,7 +4,7 @@ Paste an eBay auction link; get Telegram reminders 60 and 15 minutes before it e
 until someone taps **✅ Got it**. Fully hosted: no PC needs to stay on.
 
 **Max bid:** put an amount after an auction link, e.g. `https://ebay.us/m/abc, max 150 MYR` (also `150 myr`, `RM150`,
-`max: 150MYR`, `£80`, `S$200`; no currency = the listing's), or fill it in on the preview card. A max in another
+`max: 150MYR`, `£80`, `S$200`; a bare `$` asks which dollar; no currency = the listing's), or fill it in on the preview card. A max in another
 currency is converted once to the listing's currency at the ECB daily rate (frankfurter.dev). You get one Telegram
 message when the bid passes it, and the watch is removed once the bid is 20% over it. Re-paste a watched link with a
 new amount to change it.

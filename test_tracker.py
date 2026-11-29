@@ -241,7 +241,9 @@ class StateMachine(unittest.TestCase):
     def test_parse_max(self):
         L = 'https://ebay.us/m/abc'
         cases = {f'{L} 500': (500.0, None), f'500 {L}': (500.0, None), f'{L} max 150': (150.0, None),
-                 'max $1,250.50 https://www.ebay.com/itm/123456789012': (1250.5, 'USD'),
+                 'max $1,250.50 https://www.ebay.com/itm/123456789012': (1250.5, '$'),  # bare $: ambiguous
+                 f'{L} max $100 SGD': (100.0, 'SGD'), f'{L} US$1,250.50': (1250.5, 'USD'),
+                 **{f'{L} max 100 {c}': (100.0, c) for c in ('GBP', 'EUR', 'USD', 'AUD', 'SGD', 'MYR')},
                  'ebay.com/itm/123456789012 99.9': (99.9, None),
                  f'{L}, max 150 MYR': (150.0, 'MYR'), f'{L}, max 150 myr': (150.0, 'MYR'), f'{L} max150myr': (150.0, 'MYR'),
                  f'{L} max: 150 MYR': (150.0, 'MYR'), f'{L} max=150MYR': (150.0, 'MYR'), f'{L} RM150': (150.0, 'MYR'),
@@ -320,6 +322,9 @@ class StateMachine(unittest.TestCase):
         with mock.patch.object(ebay, 'lookup', return_value=item('7' * 12)), mock.patch.object(ebay, 'convert') as cv:
             bot.add_from_text('https://ebay.us/m/u max 60 usd', 'Sam', END - 3600)
             cv.assert_not_called()  # same currency as the listing
+        with mock.patch.object(ebay, 'lookup', return_value=item('8' * 12)):
+            self.assertIn('Which dollar?', bot.add_from_text('https://ebay.us/m/t max $100', 'Sam', END - 3600))
+            self.assertFalse(db.is_watched('8' * 12), 'bare $ asks for a code instead of guessing USD')
         bin_ = item('4' * 12, end=0) | {'auction': False, 'available': True}
         with mock.patch.object(ebay, 'lookup', return_value=bin_):
             bot.add_from_text('https://ebay.us/m/z 40', 'Sam', END - 3600)
