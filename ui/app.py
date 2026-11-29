@@ -145,6 +145,14 @@ def settings_section():
     if st.button('Send test message'):
         db.queue_test()
         st.success('Queued — it goes out on the next cron tick (within about a minute).')
+    lt = db.setting('last_tick')
+    ago = int(time.time()) - int(lt) if lt else None
+    if ago is None:
+        st.warning('The cron job has never called the bot: reminders and test messages will not go out.')
+    elif ago > 180:
+        st.warning(f'Last cron tick was {ago // 60} min ago ({db.fmt_kl(int(lt))}): check the cron-job.org job.')
+    else:
+        st.caption(f'Cron healthy: last tick {ago} s ago.')
     last = db.last_outbox()
     if last:
         state = (f"sent {db.fmt_kl(last['sent_at'])}" if last['sent_at'] else

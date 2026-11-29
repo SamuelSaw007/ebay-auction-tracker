@@ -178,6 +178,7 @@ def run_tick(now=None):
     if not db.claim_tick(now):
         return 'busy'  # previous call still running
     try:
+        db.set_setting('last_tick', int(now))  # shown in the UI so a dead cron job is visible
         db.ensure_alerts(now)
         tick(now)
         flush_outbox()
