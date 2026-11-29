@@ -60,6 +60,9 @@ def init():
         for stmt in SCHEMA.format(pk=pk).split(';'):
             if stmt.strip():
                 run(stmt)
+        if DATABASE_URL:  # RLS with no policies: Supabase's public REST API can't touch these; our direct login still can
+            for t in ('watches', 'alerts', 'settings', 'outbox'):
+                run(f'ALTER TABLE {t} ENABLE ROW LEVEL SECURITY')
 
 
 # ---- settings ----
