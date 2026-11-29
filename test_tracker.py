@@ -1,0 +1,184 @@
+"""python -m unittest -v test_tracker   (no network, temp DB, fake clock)"""
+import os, tempfile, unittest
+from unittest import mock
+
+os.environ['TRACKER_DB'] = os.path.join(tempfile.mkdtemp(), 'test.db')
+import db, ebay, bot
+
+END = 1_800_000_000  # fake auction end
+MIN = 60
+
+
+def item(item_id='123456789012', end=END, **kw):
+    return dict(item_id=item_id, marketplace='EBAY_US', title='Omega Seamaster $50 [vintage]', url='https://ebay.com/itm/' + item_id,
+                image_url='', end_ts=end, price='50.00 USD', bids=3, auction=True, **kw)
+
+
+class LinkParsing(unittest.TestCase):
+    def test_links(self):
+        cases = {
+            'https://www.ebay.com/itm/123456789012': ('123456789012', 'EBAY_US'),
+            'https://www.ebay.com/itm/Vintage-Omega-Watch/123456789012?hash=item1': ('123456789012', 'EBAY_US'),
+            'https://www.ebay.co.uk/itm/123456789012#x': ('123456789012', 'EBAY_GB'),
+            'ebay.com.au/itm/123456789012': ('123456789012', 'EBAY_AU'),
+            'https://m.ebay.de/itm/123456789012': ('123456789012', 'EBAY_DE'),
+            'https://www.ebay.com/sch/i.html?item=123456789012': ('123456789012', 'EBAY_US'),
+            '123456789012': ('123456789012', 'EBAY_US'),
+            'https://www.notebay.com/itm/123456789012': None,
+            'https://www.ebay.com/sch/i.html?_nkw=omega': None,
+            'https://www.ebay.com/itm/12345678901234567890': None,
+            'hello': None,
+        }
+        for text, want in cases.items():
+            self.assertEqual(ebay.parse_link(text), want, text)
+
+    def test_short_link_and_free_text(self):
+        with mock.patch.object(ebay, 'resolve', return_value='https://www.ebay.com/itm/987654321098?_trkparms=x') as r:
+            self.assertEqual(ebay.find_item('look at this https://ebay.us/m/AbC123 nice'), ('987654321098', 'EBAY_US'))
+            r.assert_called_once_with('https://ebay.us/m/AbC123')
+        self.assertIsNone(ebay.find_item('no link here'))
+
+    def test_problem(self):
+        self.assertIn('Buy It Now', ebay.problem(item() | {'auction': False}, END - 100))
+        self.assertIn('ended', ebay.problem(item(), END + 1))
+        self.assertIsNone(ebay.problem(item(), END - 1))
+
+
+class AlertTimes(unittest.TestCase):
+    def test_alert_times(self):
+        self.assertEqual(db.alert_times(END, [60, 15], END - 2 * 3600),
+                         [(60, END - 60 * MIN, 'pending'), (15, END - 15 * MIN, 'pending')])
+        # added 20 minutes before the end: the 60m reminder is already missed
+        self.assertEqual(db.alert_times(END, [60, 15], END - 20 * MIN),
+                         [(60, END - 60 * MIN, 'expired'), (15, END - 15 * MIN, 'pending')])
+
+    def test_parse_offsets(self):
+        self.assertEqual(db.parse_offsets('15, 60,60'), [60, 15])
+        for bad in ('', 'abc', '0', '-5,10'):
+            self.assertRaises(ValueError, db.parse_offsets, bad)
+
+
+class StateMachine(unittest.TestCase):
+    def setUp(self):
+        if os.path.exists(db.PATH):
+            for suffix in ('', '-wal', '-shm'):
+                try: os.remove(db.PATH + suffix)
+                except FileNotFoundError: pass
+        db.init()
+        db.set_setting('chat_id', '42')
+        self.sent = []  # (text, alert_id)
+        self.fetched = item()
+
+    def send(self, text, alert_id=None):
+        self.sent.append((text, alert_id))
+        return len(self.sent)  # fake message id
+
+    def fetch(self, w):
+        if isinstance(self.fetched, Exception):
+            raise self.fetched
+        return self.fetched
+
+    def tick(self, t):
+        bot.tick(t, send=self.send, fetch=self.fetch)
+
+    def alert(self, offset):
+        return db.q('SELECT * FROM alerts WHERE offset_min=?', (offset,))[0]
+
+    def test_repeat_ack_expire(self):
+        wid = db.add_watch(item(), 'test', END - 3 * 3600)
+        self.assertIsNone(db.add_watch(item(), 'test', END - 3 * 3600), 'duplicate of active item must be blocked')
+
+        self.tick(END - 61 * MIN)
+        self.assertEqual(self.sent, [])
+
+        t = END - 60 * MIN
+        self.tick(t)                                   # 60m reminder fires
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('60m reminder', self.sent[0][0])
+        self.assertEqual(self.alert(60)['status'], 'sent')
+
+        self.fetched = item() | {'price': '75.00 USD', 'bids': 5}
+        self.tick(t + 2 * MIN)                          # before repeat interval: nothing
+        self.assertEqual(len(self.sent), 1)
+        self.tick(t + 3 * MIN)                          # repeat, with re-fetched price
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn('75.00 USD', self.sent[1][0])
+        self.assertEqual(self.alert(60)['send_count'], 2)
+
+        acked = db.ack('Sam', t + 4 * MIN, self.alert(60)['id'])  # button ack
+        self.assertEqual(len(acked), 1)
+        self.assertEqual((self.alert(60)['status'], self.alert(60)['acked_by']), ('acked', 'Sam'))
+        self.tick(t + 10 * MIN)
+        self.assertEqual(len(self.sent), 2, 'acked alert must not repeat')
+
+        t15 = END - 15 * MIN
+        self.tick(t15)                                  # 15m reminder fires, never acked
+        self.tick(t15 + 3 * MIN)
+        self.tick(t15 + 6 * MIN)
+        self.assertEqual(self.alert(15)['send_count'], 3)
+
+        self.tick(END)                                  # auction over
+        self.assertEqual(self.alert(15)['status'], 'expired')
+        self.assertEqual(self.alert(60)['status'], 'acked')
+        self.assertEqual(db.watch(wid)['active'], 0)
+        n = len(self.sent)
+        self.tick(END + 10 * MIN)
+        self.assertEqual(len(self.sent), n, 'no repeats after the end')
+
+    def test_ack_command_acks_all_outstanding(self):
+        db.add_watch(item('111111111111'), 'test', END - 3 * 3600)
+        db.add_watch(item('222222222222'), 'test', END - 3 * 3600)
+        self.tick(END - 60 * MIN)
+        self.assertEqual(len(self.sent), 2)
+        rows = db.ack('Alex', END - 59 * MIN)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r['status'] for r in db.q('SELECT status FROM alerts WHERE offset_min=60')}, {'acked'})
+        self.assertEqual({r['status'] for r in db.q('SELECT status FROM alerts WHERE offset_min=15')}, {'pending'})
+
+    def test_404_warns_once_and_deactivates(self):
+        wid = db.add_watch(item(), 'test', END - 3 * 3600)
+        self.fetched = ebay.NotFound('x')
+        self.tick(END - 60 * MIN)
+        self.tick(END - 50 * MIN)
+        self.tick(END - 15 * MIN)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('404', self.sent[0][0])
+        self.assertEqual(db.watch(wid)['active'], 0)
+        self.assertEqual({r['status'] for r in db.q('SELECT status FROM alerts')}, {'expired'})
+
+    def test_send_failure_retries_and_restart_safe(self):
+        db.add_watch(item(), 'test', END - 3 * 3600)
+        def boom(text, alert_id=None): raise RuntimeError('network down')
+        bot.tick(END - 60 * MIN, send=boom, fetch=self.fetch)
+        self.assertEqual(self.alert(60)['status'], 'pending')
+        # "restart": nothing in memory, state comes back from the DB
+        self.tick(END - 59 * MIN)
+        self.assertEqual(self.alert(60)['status'], 'sent')
+
+    def test_offset_change_and_remove(self):
+        wid = db.add_watch(item(), 'test', END - 3 * 3600)
+        db.set_setting('offsets', '30')
+        db.ensure_alerts(END - 3 * 3600)
+        self.assertEqual(sorted(r['offset_min'] for r in db.q('SELECT offset_min FROM alerts')), [30])
+        db.deactivate(wid)
+        self.tick(END - 30 * MIN)
+        self.assertEqual(self.sent, [])
+        self.assertIsNotNone(db.add_watch(item(), 'test', END - 3 * 3600), 'removed item can be re-added')
+
+    def test_callback_button_acks_and_edits(self):
+        db.add_watch(item(), 'test', END - 3 * 3600)
+        self.tick(END - 60 * MIN)
+        aid = self.alert(60)['id']
+        calls = []
+        with mock.patch.object(bot, 'tg', side_effect=lambda m, **p: calls.append((m, p)) or {}):
+            bot.handle({'callback_query': {'id': 'cb', 'data': f'ack:{aid}', 'from': {'id': 7, 'first_name': 'Sam'},
+                                           'message': {'message_id': 1, 'chat': {'id': 42}}}}, END - 59 * MIN)
+        self.assertEqual(self.alert(60)['acked_by'], 'Sam')
+        edit = [p for m, p in calls if m == 'editMessageText']
+        self.assertEqual(len(edit), 1)
+        self.assertIn('Acknowledged by Sam', edit[0]['text'])
+        self.assertNotIn('reply_markup', edit[0])
+
+
+if __name__ == '__main__':
+    unittest.main()

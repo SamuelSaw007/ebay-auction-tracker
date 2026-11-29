@@ -1,0 +1,111 @@
+"""eBay lookup shared by app.py and bot.py: OAuth client-credentials token, get_item_by_legacy_id,
+link / short-link parsing and marketplace mapping. Credentials come from .env (EBAY_APP_ID, EBAY_CERT_ID)."""
+import base64, os, re, time
+from datetime import datetime
+import requests
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
+API = 'https://api.ebay.com'
+
+# host suffix -> Browse API marketplace id (most specific first so ebay.com.au never matches ebay.com)
+MARKETPLACES = {
+    'ebay.com.au': 'EBAY_AU', 'ebay.com.hk': 'EBAY_HK', 'ebay.com.my': 'EBAY_MY', 'ebay.com.sg': 'EBAY_SG',
+    'ebay.co.uk': 'EBAY_GB', 'ebay.ca': 'EBAY_CA', 'ebay.de': 'EBAY_DE', 'ebay.fr': 'EBAY_FR', 'ebay.it': 'EBAY_IT',
+    'ebay.es': 'EBAY_ES', 'ebay.ie': 'EBAY_IE', 'ebay.at': 'EBAY_AT', 'ebay.ch': 'EBAY_CH', 'ebay.nl': 'EBAY_NL',
+    'ebay.be': 'EBAY_BE', 'ebay.pl': 'EBAY_PL', 'ebay.com': 'EBAY_US',
+}
+SHORT = re.compile(r'^https?://(www\.)?ebay\.(us|to)/', re.I)
+
+
+class NotFound(Exception):
+    """Listing is gone (HTTP 404)."""
+
+
+_tok = {'value': None, 'exp': 0}
+
+
+def token():
+    if time.time() < _tok['exp'] - 60:
+        return _tok['value']
+    auth = base64.b64encode(f"{os.environ['EBAY_APP_ID']}:{os.environ['EBAY_CERT_ID']}".encode()).decode()
+    r = requests.post(API + '/identity/v1/oauth2/token', timeout=30, headers={'Authorization': 'Basic ' + auth},
+                      data={'grant_type': 'client_credentials', 'scope': 'https://api.ebay.com/oauth/api_scope'})
+    r.raise_for_status()
+    d = r.json()
+    _tok.update(value=d['access_token'], exp=time.time() + d.get('expires_in', 7200))
+    return _tok['value']
+
+
+def parse_link(text):
+    """eBay item URL or bare item number -> (item_id, marketplace), or None. No network."""
+    text = (text or '').strip()
+    if re.fullmatch(r'\d{9,15}', text):
+        return text, 'EBAY_US'
+    m = re.match(r'(?:https?://)?([^/\s?#:]+)(\S*)', text, re.I)
+    if not m:
+        return None
+    host, path = m.group(1).lower(), m.group(2)
+    mp = next((v for k, v in MARKETPLACES.items() if host == k or host.endswith('.' + k)), None)
+    hit = mp and (re.search(r'/itm/(?:[^/?#]+/)?(\d{9,15})(?=[/?#]|$)', path) or
+                  re.search(r'[?&](?:item|itemId|iid)=(\d{9,15})', path))
+    return (hit.group(1), mp) if hit else None
+
+
+def resolve(url):
+    """Follow a short link (ebay.us / ebay.to) to the real listing URL."""
+    return requests.get(url, allow_redirects=True, timeout=15, headers={'User-Agent': 'Mozilla/5.0'}).url
+
+
+def find_item(text):
+    """Pull the first eBay link out of free text (resolving short links). -> (item_id, marketplace) or None."""
+    m = re.search(r'https?://\S+', text or '')
+    url = m.group(0) if m else (text or '').strip()
+    hit = parse_link(url)
+    if not hit and SHORT.match(url):
+        hit = parse_link(resolve(url))
+    return hit
+
+
+def _ts(s):
+    return int(datetime.fromisoformat(s.replace('Z', '+00:00')).timestamp()) if s else 0
+
+
+def fetch(item_id, marketplace='EBAY_US'):
+    """Current listing data. Raises NotFound on 404."""
+    def call(mp):
+        return requests.get(API + '/buy/browse/v1/item/get_item_by_legacy_id', params={'legacy_item_id': item_id},
+                            headers={'Authorization': 'Bearer ' + token(), 'X-EBAY-C-MARKETPLACE-ID': mp}, timeout=30)
+    r = call(marketplace)
+    if r.status_code in (400, 409) and marketplace != 'EBAY_US':
+        r = call('EBAY_US')  # not every marketplace id is accepted by the Browse API
+    if r.status_code == 404:
+        raise NotFound(item_id)
+    r.raise_for_status()
+    d = r.json()
+    p = d.get('currentBidPrice') or d.get('price') or {}
+    return dict(item_id=item_id, marketplace=marketplace, title=d.get('title', ''),
+                url=d.get('itemWebUrl') or f'https://www.ebay.com/itm/{item_id}',
+                image_url=(d.get('image') or {}).get('imageUrl', ''), end_ts=_ts(d.get('itemEndDate')),
+                price=f"{p.get('value', '?')} {p.get('currency', '')}".strip(), bids=int(d.get('bidCount') or 0),
+                auction='AUCTION' in d.get('buyingOptions', []))
+
+
+def problem(it, now=None):
+    """Why this listing can't be tracked, or None if it's a live auction."""
+    if not it['auction']:
+        return 'This is a Buy It Now listing — only auctions can be tracked.'
+    if it['end_ts'] <= (now or time.time()):
+        return 'This auction has already ended.'
+    return None
+
+
+def lookup(text):
+    """Link/short link/item number -> listing dict. Raises ValueError with a user-facing message."""
+    hit = find_item(text)
+    if not hit:
+        raise ValueError("That doesn't look like an eBay item link.")
+    try:
+        return fetch(*hit)
+    except NotFound:
+        raise ValueError('Listing not found — it may have ended or been removed.')
