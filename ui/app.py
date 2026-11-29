@@ -1,6 +1,7 @@
 """Streamlit UI. Reads/writes the shared DB only — never sends Telegram messages (the Vercel bot does that).
 Run: streamlit run ui/app.py"""
-import glob, hmac, os, re, sys, time
+import glob, hmac, html, os, re, sys, time
+from datetime import datetime, time as dtime, timedelta
 import streamlit as st
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -199,7 +200,7 @@ def settings_section():
 def sidebar_clock():
     """TOS-style live card: Kuala Lumpur time + countdown to the next auction ending (runs in the browser)."""
     rows = db.active_watches()
-    nxt = [w for w in rows if w['auction']][:1]
+    nxt = [w for w in rows if w['auction'] and w['end_ts'] > time.time()][:1]
     end_ms = nxt[0]['end_ts'] * 1000 if nxt else 0
     label = f"NEXT AUCTION ENDS · {len(rows)} WATCHED" if nxt else f'NO AUCTIONS · {len(rows)} WATCHED'
     st.iframe(f"""
@@ -244,8 +245,78 @@ def page_alerts():
     alert_status()
 
 
+def week_html(days, by_day, today, now):
+    """7-day grid; days with an auction ending are highlighted, today is outlined."""
+    cells = []
+    for d in days:
+        evs = ''.join(
+            f'<a class="ev{" done" if w["end_ts"] <= now else ""}" href="{html.escape(w["url"])}" target="_blank">'
+            f'<img src="{html.escape(re.sub(r"s-l[0-9]+", "s-l140", w["image_url"] or ""))}" alt="">'
+            f'<span><b>{datetime.fromtimestamp(w["end_ts"], db.KL):%H:%M}</b> · {html.escape(w["title"])}'
+            f'<em>{html.escape(str(w["price"]))} · {w["bids"]} bids{" · ended" if w["end_ts"] <= now else ""}</em></span></a>'
+            for w in by_day.get(d, []))
+        cls = 'day' + (' has' if d in by_day else '') + (' today' if d == today else '') + (' past' if d < today else '')
+        cells.append(f'<div class="{cls}"><div class="hd"><span>{d:%a}</span><b>{d.day}</b><span>{d:%b}</span>'
+                     f'{f"<i>{len(by_day[d])}</i>" if d in by_day else ""}</div>{evs or "<div class=none>—</div>"}</div>')
+    return f"""<style>
+      .cal {{ display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:10px; }}
+      .day {{ min-height:150px; padding:10px; border-radius:14px; background:rgba(36,18,27,.45); border:1px solid rgba(90,40,56,.45); }}
+      .day.past {{ opacity:.55; }}
+      .day.has {{ background:linear-gradient(160deg, rgba(176,56,75,.55) 0%, rgba(74,24,42,.65) 100%); border-color:#c9524f;
+                 box-shadow:0 0 18px rgba(201,82,79,.25); }}
+      .day.today {{ outline:2px solid #f08a6c; outline-offset:2px; }}
+      .hd {{ display:flex; align-items:baseline; gap:6px; color:#d8b9c2; font-size:.72rem; letter-spacing:.08em;
+             text-transform:uppercase; margin-bottom:8px; }}
+      .hd b {{ color:#f5e9ec; font-size:1.35rem; letter-spacing:0; }}
+      .hd i {{ margin-left:auto; font-style:normal; background:#f08a6c; color:#140a0f; border-radius:9px; padding:0 7px; font-weight:700; }}
+      .ev {{ display:flex; gap:8px; align-items:flex-start; padding:6px; margin-top:6px; border-radius:10px;
+             background:rgba(20,10,15,.45); color:#f5e9ec !important; text-decoration:none; font-size:.78rem; line-height:1.3; }}
+      .ev:hover {{ background:rgba(20,10,15,.7); }}
+      .ev.done {{ opacity:.6; }}
+      .ev img {{ width:34px; height:34px; object-fit:cover; border-radius:6px; flex:none; }}
+      .ev span {{ overflow:hidden; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; }}
+      .ev b {{ color:#f2a9b3; }}
+      .ev em {{ display:block; font-style:normal; color:#d8b9c2; font-size:.72rem; margin-top:2px; }}
+      .none {{ color:#7d5d68; font-size:.8rem; }}
+      @media (max-width: 900px) {{  /* phones: one column, empty days collapse to a single row */
+        .cal {{ grid-template-columns:1fr; gap:6px; }}
+        .day {{ min-height:0; }}
+        .day:not(.has) {{ display:flex; align-items:baseline; gap:10px; padding:6px 10px; }}
+        .day:not(.has) .hd {{ margin-bottom:0; }} }}
+    </style><div class="cal">{''.join(cells)}</div>"""
+
+
+def page_calendar():
+    st.subheader('Auction calendar')
+    off = st.session_state.setdefault('week_off', 0)
+    today = datetime.now(db.KL).date()
+    monday = today - timedelta(days=today.weekday()) + timedelta(weeks=off)
+    days = [monday + timedelta(days=i) for i in range(7)]
+    start = int(datetime.combine(monday, dtime.min, db.KL).timestamp())
+    now = int(time.time())
+    rows = db.auctions_between(start, start + 7 * 86400, now)
+    by_day = {}
+    for w in rows:
+        by_day.setdefault(datetime.fromtimestamp(w['end_ts'], db.KL).date(), []).append(w)
+
+    prev, label, nxt = st.columns([1, 4, 1], vertical_alignment='center')
+    if prev.button(':material/chevron_left: Prev', width='stretch'):
+        st.session_state.week_off -= 1
+        st.rerun()
+    label.markdown(f"<div style='text-align:center'><b>{days[0]:%d %b} – {days[-1]:%d %b %Y}</b> · MYT · "
+                   f"{len(rows)} auction{'s' if len(rows) != 1 else ''} ending</div>", unsafe_allow_html=True)
+    if nxt.button('Next :material/chevron_right:', width='stretch'):
+        st.session_state.week_off += 1
+        st.rerun()
+    if off and st.button('Back to this week'):
+        st.session_state.week_off = 0
+        st.rerun()
+    st.html(week_html(days, by_day, today, now))
+
+
 pages = {
-    'Auctions': [st.Page(page_watchlist, title='Watchlist', url_path='watchlist', icon=':material/gavel:', default=True)],
+    'Auctions': [st.Page(page_watchlist, title='Watchlist', url_path='watchlist', icon=':material/gavel:', default=True),
+                 st.Page(page_calendar, title='Calendar', url_path='calendar', icon=':material/calendar_month:')],
     'Tools': [st.Page(page_alerts, title='Alerts', url_path='alerts', icon=':material/notifications:'),
               st.Page(settings_section, title='Settings', url_path='settings', icon=':material/settings:')],
 }

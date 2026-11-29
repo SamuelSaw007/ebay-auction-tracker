@@ -163,6 +163,12 @@ def active_watches():
     return q('SELECT * FROM watches WHERE active=1 ORDER BY auction DESC, end_ts, id')  # auctions by end time, then Buy It Now
 
 
+def auctions_between(start_ts, end_ts, now=None):
+    """Auctions ending in [start_ts, end_ts): active ones, plus ones that actually ended (not removed early)."""
+    return q('SELECT * FROM watches WHERE auction=1 AND end_ts >= ? AND end_ts < ? AND (active=1 OR end_ts <= ?)'
+             ' ORDER BY end_ts', (start_ts, end_ts, int(now or time.time())))
+
+
 def ended_watches(limit=50):
     return q('SELECT * FROM watches WHERE active=0 ORDER BY COALESCE(checked_ts, end_ts) DESC, id DESC LIMIT ?', (limit,))
 

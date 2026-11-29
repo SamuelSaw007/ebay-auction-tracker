@@ -218,6 +218,18 @@ class StateMachine(unittest.TestCase):
         self.assertIn('Sold or ended', self.sent[0][0])
         self.assertEqual(db.watch(wid)['active'], 0)
 
+    def test_calendar_query(self):
+        T = END - 3 * 86400
+        db.add_watch(item('500000000001', end=END), 'test', T)                    # live auction in range
+        gone = db.add_watch(item('500000000002', end=END + 60), 'test', T)        # removed early: hide
+        db.deactivate(gone)
+        ended = db.add_watch(item('500000000003', end=END - 3600), 'test', T)     # actually ended: show
+        db.deactivate(ended)
+        db.add_watch(item('500000000004', end=0) | {'auction': False}, 'test', T)  # Buy It Now: never on calendar
+        db.add_watch(item('500000000005', end=END + 8 * 86400), 'test', T)        # outside the week
+        got = [w['item_id'] for w in db.auctions_between(END - 86400, END + 86400, END)]
+        self.assertEqual(got, ['500000000003', '500000000001'])
+
     def test_migration_adds_columns(self):
         with db.tx() as run:
             run('DROP TABLE alerts'); run('DROP TABLE watches')
