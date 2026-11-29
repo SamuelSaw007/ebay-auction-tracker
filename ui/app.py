@@ -7,8 +7,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import db, ebay
 
-LOGO = next(iter(sorted(glob.glob(os.path.join(HERE, 'logo.*')))), None)  # drop logo.png / logo.jpg into ui/
+LOGO = next(iter(sorted(glob.glob(os.path.join(HERE, 'static', 'logo.*')))), None)  # ui/static/ is served at app/static/
 st.set_page_config(page_title='Shapes · eBay tracker', page_icon=LOGO or '⏰', layout='wide')
+
+# Logo blurred into a page background under a maroon gradient (blur so its "SHAPES." text doesn't compete);
+# gradient sidebar and primary buttons. ::before/::after sit behind the content inside .stApp's isolated stack.
+BG = f"url('app/static/{os.path.basename(LOGO)}') center / cover" if LOGO else 'none'
+st.markdown(f"""<style>
+.stApp {{ background: #140a0f; isolation: isolate; }}
+.stApp::before {{ content: ''; position: fixed; inset: -40px; z-index: -1; background: {BG}; filter: blur(18px) saturate(1.15); }}
+.stApp::after {{ content: ''; position: fixed; inset: 0; z-index: -1;
+  background: linear-gradient(160deg, rgba(20,10,15,.80) 0%, rgba(74,24,42,.58) 45%, rgba(20,10,15,.90) 100%); }}
+[data-testid="stHeader"] {{ background: transparent; }}
+[data-testid="stSidebar"] {{ background: linear-gradient(180deg, rgba(74,24,42,.95) 0%, rgba(36,14,24,.97) 55%, rgba(20,10,15,.98) 100%); }}
+[data-testid="stVerticalBlockBorderWrapper"] {{ background: rgba(36,18,27,.55); backdrop-filter: blur(6px); }}
+[data-testid="stMarkdownContainer"] a {{ color: #f2a9b3; }}
+button[kind^="primary"] {{ background: linear-gradient(135deg, #8e2a3d 0%, #c9524f 100%); border: none; }}
+button[kind^="primary"]:hover {{ background: linear-gradient(135deg, #a3324a 0%, #dc6a5c 100%); }}
+</style>""", unsafe_allow_html=True)
 
 
 def password_gate():
@@ -234,8 +250,7 @@ pages = {
               st.Page(settings_section, title='Settings', url_path='settings', icon=':material/settings:')],
 }
 nav = st.navigation(pages, expanded=True)
-if LOGO:
-    st.logo(LOGO, size='large')
+st.logo(os.path.join(HERE, 'static', 'wordmark.svg'), size='large')  # "SHAPES." in the logo's bold sans
 with st.sidebar:
     sidebar_clock()
 nav.run()
