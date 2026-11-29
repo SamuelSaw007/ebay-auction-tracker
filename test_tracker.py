@@ -280,6 +280,53 @@ class StateMachine(unittest.TestCase):
         with mock.patch.dict(os.environ, {'CRON_SECRET': ''}):
             self.assertFalse(bot.authorized('', 'CRON_SECRET'), 'unset secret must refuse, not allow')
 
+    def msg(self, text, now=END - 3600):
+        """Simulate a group message; returns the Telegram API calls the bot made."""
+        calls = []
+        def fake_tg(method, **p):
+            calls.append((method, p))
+            return {'message_id': 99}
+        with mock.patch.object(bot, 'tg', side_effect=fake_tg):
+            bot.handle({'message': {'text': text, 'chat': {'id': 42}, 'from': {'id': 7, 'first_name': 'Sam'}}}, now)
+        return calls
+
+    def tap(self, data, now=END - 3600):
+        calls = []
+        with mock.patch.object(bot, 'tg', side_effect=lambda m, **p: calls.append((m, p)) or {}):
+            bot.handle({'callback_query': {'id': 'cb', 'data': data, 'from': {'id': 7, 'first_name': 'Sam'},
+                                           'message': {'message_id': 5, 'chat': {'id': 42}}}}, now)
+        return calls
+
+    def test_remove_menu_and_button(self):
+        a = db.add_watch(item('600000000001'), 'test', END - 3 * 3600)
+        b = db.add_watch(item('600000000002'), 'test', END - 3 * 3600)
+        calls = self.msg('/remove')
+        kb = calls[0][1]['reply_markup']['inline_keyboard']
+        self.assertEqual([row[0]['callback_data'] for row in kb], [f'rm:{a}', f'rm:{b}'])
+        self.assertTrue(kb[0][0]['text'].startswith('🗑 '))
+
+        calls = self.tap(f'rm:{a}')
+        self.assertEqual(db.watch(a)['active'], 0)
+        self.assertEqual({r['status'] for r in db.q('SELECT status FROM alerts WHERE watch_id=?', (a,))}, {'expired'})
+        self.assertEqual(db.watch(b)['active'], 1, 'only the tapped watch is removed')
+        edit = [p for m, p in calls if m == 'editMessageText'][0]
+        self.assertIn('Removed', edit['text'])
+        self.assertIn('by Sam', edit['text'])
+
+        calls = self.tap(f'rm:{a}')                    # second tap on a stale menu
+        self.assertEqual([p['text'] for m, p in calls if m == 'answerCallbackQuery'], ['Already removed'])
+
+    def test_remove_by_link(self):
+        a = db.add_watch(item('600000000003'), 'test', END - 3 * 3600)
+        calls = self.msg('/remove https://www.ebay.com/itm/600000000003')
+        self.assertEqual(db.watch(a)['active'], 0)
+        self.assertIn('Removed', calls[0][1]['text'])
+        self.assertEqual(len(db.active_watches()), 0, '"/remove <link>" must not re-add the link')
+        calls = self.msg('/remove 600000000003')       # already gone
+        self.assertIn("isn't on the watchlist", calls[0][1]['text'])
+        calls = self.msg('/remove')                     # empty list
+        self.assertIn('Nothing on the watchlist', calls[0][1]['text'])
+
     def test_callback_button_acks_and_edits(self):
         db.add_watch(item(), 'test', END - 3 * 3600)
         self.tick(END - 15 * MIN)

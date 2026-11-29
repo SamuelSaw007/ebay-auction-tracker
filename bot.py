@@ -28,14 +28,17 @@ def chat_id():
     return db.setting('chat_id') or os.environ.get('TELEGRAM_CHAT_ID', '')
 
 
-def send(text, alert_id=None, chat=None):
-    """Send to the configured chat; alerts get the ✅ Got it button. Returns the message id."""
+def send(text, alert_id=None, chat=None, buttons=None):
+    """Send to the configured chat; alerts get the ✅ Got it button, or pass rows of [(label, callback_data)].
+    Returns the message id."""
     chat = chat or chat_id()
     if not chat:
         raise RuntimeError('No Telegram chat ID configured (set it in the Streamlit Alerts tab)')
     p = dict(chat_id=chat, text=text, parse_mode='HTML', disable_web_page_preview=True)
     if alert_id:
-        p['reply_markup'] = {'inline_keyboard': [[{'text': '✅ Got it', 'callback_data': f'ack:{alert_id}'}]]}
+        buttons = [[('✅ Got it', f'ack:{alert_id}')]]
+    if buttons:
+        p['reply_markup'] = {'inline_keyboard': [[{'text': t, 'callback_data': d} for t, d in row] for row in buttons]}
     return tg('sendMessage', **p)['message_id']
 
 
@@ -181,6 +184,28 @@ def add_from_text(text, who, now):
             f"Ends: {db.fmt_kl(it['end_ts'])} ({db.left(it['end_ts'], now)} left)\nReminders: {db.setting('offsets')} min before end")
 
 
+def remove_menu(chat):
+    """/remove with no argument: one 🗑 button per active watch."""
+    rows = db.active_watches()
+    if not rows:
+        return send('Nothing on the watchlist to remove.', chat=chat)
+    return send('Tap a watch to remove it:', chat=chat, buttons=[
+        [(f"🗑 {w['title'][:45]}{'…' if len(w['title']) > 45 else ''}", f"rm:{w['id']}")] for w in rows])
+
+
+def remove_item(arg, who, chat):
+    """/remove <link or item number>."""
+    try:
+        hit = ebay.find_item(arg)
+    except Exception as e:
+        return send(f'Could not read that link: {html.escape(str(e))}', chat=chat)
+    w = hit and next(iter(db.q('SELECT * FROM watches WHERE item_id=? AND active=1', (hit[0],))), None)
+    if not w:
+        return send("That item isn't on the watchlist. Send /remove on its own to pick from a list.", chat=chat)
+    db.deactivate(w['id'])
+    return send(f"🗑 Removed: {html.escape(w['title'])} (by {html.escape(who)})", chat=chat)
+
+
 def handle(u, now):
     allowed = chat_id()
     if 'callback_query' in u:
@@ -188,6 +213,17 @@ def handle(u, now):
         if allowed and str(cq['message']['chat']['id']) != allowed:
             return
         who = name(cq['from'])
+        if cq.get('data', '').startswith('rm:'):  # 🗑 button from the /remove menu
+            try:
+                w = db.watch(int(cq['data'][3:]))
+            except ValueError:
+                w = None
+            if not w or not w['active']:
+                return tg('answerCallbackQuery', callback_query_id=cq['id'], text='Already removed')
+            db.deactivate(w['id'])
+            tg('answerCallbackQuery', callback_query_id=cq['id'], text='Removed')
+            return tg('editMessageText', chat_id=cq['message']['chat']['id'], message_id=cq['message']['message_id'],
+                      parse_mode='HTML', text=f"🗑 Removed: {html.escape(w['title'])} (by {html.escape(who)})")
         try:
             rows = db.ack(who, now, int(cq.get('data', '').split(':')[1]))
         except (IndexError, ValueError):
@@ -201,7 +237,8 @@ def handle(u, now):
         return
     cmd = text.split()[0].split('@')[0].lower()
     if cmd == '/start':
-        return send(f'Hi! Paste an eBay auction link to watch it.\n/list — active watches\n/ack — acknowledge all alerts\n\n'
+        return send(f'Hi! Paste an eBay link (auction or Buy It Now) to watch it.\n/list — active watches\n'
+                    f'/remove — remove a watch (or /remove &lt;link&gt;)\n/ack — acknowledge all alerts\n\n'
                     f'This chat ID is <code>{chat}</code> — put it in the Streamlit Alerts settings.', chat=chat)
     if allowed and chat != allowed:
         return  # shortcut: only the configured chat may use the bot; no other auth
@@ -212,6 +249,9 @@ def handle(u, now):
         return send(f'✅ Acknowledged {len(rows)} alert(s).' if rows else 'Nothing to acknowledge.', chat=chat)
     if cmd == '/list':
         return send(list_text(now), chat=chat)
+    if cmd == '/remove':  # before link detection: "/remove <link>" must not add the link
+        arg = text.split(maxsplit=1)[1] if len(text.split(maxsplit=1)) > 1 else ''
+        return remove_item(arg, who, chat) if arg else remove_menu(chat)
     if ebay.find_item(text):
         return send(add_from_text(text, who, now), chat=chat)
 
