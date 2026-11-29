@@ -66,9 +66,11 @@ class AlertTimes(unittest.TestCase):
                          [(60, END - 60 * MIN, 'expired'), (15, END - 15 * MIN, 'pending')])
 
     def test_parse_offsets(self):
-        self.assertEqual(db.parse_offsets('15, 60,60'), [60, 15])
+        self.assertEqual(db.parse_offsets('15, 60,60,1'), [60, 15, 1])
         for bad in ('', 'abc', '0', '-5,10'):
             self.assertRaises(ValueError, db.parse_offsets, bad)
+        self.assertEqual(db.parse_offsets('', allow_empty=True), [])
+        self.assertRaises(ValueError, db.parse_offsets, 'x', allow_empty=True)
 
 
 class StateMachine(unittest.TestCase):
@@ -105,48 +107,66 @@ class StateMachine(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
         t = END - 60 * MIN
-        self.tick(t)                                   # 60m reminder fires
+        self.tick(t)                                   # 60m: one-off notice, no button
         self.assertEqual(len(self.sent), 1)
         self.assertIn('60m reminder', self.sent[0][0])
-        self.assertEqual(self.alert(60)['status'], 'sent')
-
-        self.fetched = item() | {'price': '75.00 USD', 'bids': 5}
-        self.tick(t + 2 * MIN)                          # before repeat interval: nothing
-        self.assertEqual(len(self.sent), 1)
-        self.tick(t + 3 * MIN)                          # repeat, with re-fetched price
-        self.assertEqual(len(self.sent), 2)
-        self.assertIn('75.00 USD', self.sent[1][0])
-        self.assertEqual(self.alert(60)['send_count'], 2)
-
-        acked = db.ack('Sam', t + 4 * MIN, self.alert(60)['id'])  # button ack
-        self.assertEqual(len(acked), 1)
-        self.assertEqual((self.alert(60)['status'], self.alert(60)['acked_by']), ('acked', 'Sam'))
+        self.assertNotIn('tap ✅', self.sent[0][0])
+        self.assertIsNone(self.sent[0][1], '60m has no ✅ button')
+        self.assertEqual(self.alert(60)['status'], 'delivered')
         self.tick(t + 10 * MIN)
-        self.assertEqual(len(self.sent), 2, 'acked alert must not repeat')
+        self.assertEqual(len(self.sent), 1, '60m never repeats')
 
         t15 = END - 15 * MIN
-        self.tick(t15)                                  # 15m reminder fires, never acked
-        self.tick(t15 + 3 * MIN)
-        self.tick(t15 + 6 * MIN)
-        self.assertEqual(self.alert(15)['send_count'], 3)
+        self.fetched = item() | {'price': '75.00 USD', 'bids': 5}
+        self.tick(t15)                                  # 15m: needs ✅, has button
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn('tap ✅', self.sent[1][0])
+        self.assertEqual(self.sent[1][1], self.alert(15)['id'])
+        self.assertIn('75.00 USD', self.sent[1][0])     # re-fetched price
+        self.tick(t15 + 2 * MIN)                        # before repeat interval: nothing
+        self.assertEqual(len(self.sent), 2)
+        self.tick(t15 + 3 * MIN)                        # repeat
+        self.assertEqual(self.alert(15)['send_count'], 2)
+        acked = db.ack('Sam', t15 + 4 * MIN, self.alert(15)['id'])  # button ack
+        self.assertEqual((len(acked), self.alert(15)['acked_by']), (1, 'Sam'))
+        self.tick(t15 + 9 * MIN)
+        self.assertEqual(self.alert(15)['send_count'], 2, 'acked alert must not repeat')
+
+        n = len(self.sent)
+        self.tick(END - 1 * MIN)                        # 1m final alert, even though 15m was acked
+        self.assertEqual(len(self.sent), n + 1)
+        self.assertIn('1 minute left', self.sent[-1][0])
+        self.assertIsNone(self.sent[-1][1], '1m has no ✅ button')
+        self.assertEqual(self.alert(1)['status'], 'delivered')
 
         self.tick(END)                                  # auction over
-        self.assertEqual(self.alert(15)['status'], 'expired')
-        self.assertEqual(self.alert(60)['status'], 'acked')
+        self.assertEqual({o: self.alert(o)['status'] for o in (60, 15, 1)}, {60: 'delivered', 15: 'acked', 1: 'delivered'})
         self.assertEqual(db.watch(wid)['active'], 0)
         n = len(self.sent)
         self.tick(END + 10 * MIN)
-        self.assertEqual(len(self.sent), n, 'no repeats after the end')
+        self.assertEqual(len(self.sent), n, 'nothing after the end')
+
+    def test_unacked_15m_repeats_until_end_and_1m_still_fires(self):
+        db.add_watch(item(), 'test', END - 3 * 3600)
+        for k in range(0, 15, 3):                       # 15m reminder at 15,12,9,6,3 min before end
+            self.tick(END - 15 * MIN + k * MIN)
+        self.assertEqual(self.alert(15)['send_count'], 5)
+        self.tick(END - 1 * MIN)                        # final 1m alert alongside the outstanding 15m
+        self.assertEqual(self.alert(1)['status'], 'delivered')
+        self.tick(END)
+        self.assertEqual(self.alert(15)['status'], 'expired', 'unacked 15m expires at the end')
 
     def test_ack_command_acks_all_outstanding(self):
         db.add_watch(item('111111111111'), 'test', END - 3 * 3600)
         db.add_watch(item('222222222222'), 'test', END - 3 * 3600)
-        self.tick(END - 60 * MIN)
+        self.tick(END - 15 * MIN)
         self.assertEqual(len(self.sent), 2)
-        rows = db.ack('Alex', END - 59 * MIN)
+        rows = db.ack('Alex', END - 14 * MIN)
         self.assertEqual(len(rows), 2)
-        self.assertEqual({r['status'] for r in db.q('SELECT status FROM alerts WHERE offset_min=60')}, {'acked'})
-        self.assertEqual({r['status'] for r in db.q('SELECT status FROM alerts WHERE offset_min=15')}, {'pending'})
+        self.assertEqual({r['status'] for r in db.q('SELECT status FROM alerts WHERE offset_min=15')}, {'acked'})
+        self.assertEqual({r['status'] for r in db.q('SELECT status FROM alerts WHERE offset_min=60')}, {'expired'},
+                         'first tick at 15m: the overdue 60m is skipped as missed, not sent late')
+        self.assertEqual({r['status'] for r in db.q('SELECT status FROM alerts WHERE offset_min=1')}, {'pending'})
 
     def test_404_warns_once_and_deactivates(self):
         wid = db.add_watch(item(), 'test', END - 3 * 3600)
@@ -166,7 +186,7 @@ class StateMachine(unittest.TestCase):
         self.assertEqual(self.alert(60)['status'], 'pending')
         # "restart": nothing in memory, state comes back from the DB
         self.tick(END - 59 * MIN)
-        self.assertEqual(self.alert(60)['status'], 'sent')
+        self.assertEqual(self.alert(60)['status'], 'delivered')
 
     def test_offset_change_and_remove(self):
         wid = db.add_watch(item(), 'test', END - 3 * 3600)
@@ -262,13 +282,13 @@ class StateMachine(unittest.TestCase):
 
     def test_callback_button_acks_and_edits(self):
         db.add_watch(item(), 'test', END - 3 * 3600)
-        self.tick(END - 60 * MIN)
-        aid = self.alert(60)['id']
+        self.tick(END - 15 * MIN)
+        aid = self.alert(15)['id']
         calls = []
         with mock.patch.object(bot, 'tg', side_effect=lambda m, **p: calls.append((m, p)) or {}):
             bot.handle({'callback_query': {'id': 'cb', 'data': f'ack:{aid}', 'from': {'id': 7, 'first_name': 'Sam'},
-                                           'message': {'message_id': 1, 'chat': {'id': 42}}}}, END - 59 * MIN)
-        self.assertEqual(self.alert(60)['acked_by'], 'Sam')
+                                           'message': {'message_id': 1, 'chat': {'id': 42}}}}, END - 14 * MIN)
+        self.assertEqual(self.alert(15)['acked_by'], 'Sam')
         edit = [p for m, p in calls if m == 'editMessageText']
         self.assertEqual(len(edit), 1)
         self.assertIn('Acknowledged by Sam', edit[0]['text'])

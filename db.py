@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 DATABASE_URL = os.environ.get('DATABASE_URL', '')
 PATH = os.environ.get('TRACKER_DB', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tracker.db'))
-DEFAULTS = {'offsets': '60,15', 'repeat_min': '3', 'chat_id': '', 'last_tick': ''}
+DEFAULTS = {'offsets': '60,15,1', 'ack_offsets': '15', 'repeat_min': '3', 'chat_id': '', 'last_tick': ''}
 KL = timezone(timedelta(hours=8), 'MYT')  # Asia/Kuala_Lumpur has no DST; avoids needing tzdata
 
 SCHEMA = """
@@ -80,14 +80,14 @@ def set_setting(key, value):
     q('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', (key, str(value)))
 
 
-def parse_offsets(text):
+def parse_offsets(text, allow_empty=False):
     """'60, 15' -> [60, 15]; raises ValueError on junk or non-positive values."""
     try:
         vals = sorted({int(v) for v in text.split(',') if v.strip()}, reverse=True)
     except ValueError:
-        vals = []
-    if not vals or vals[-1] <= 0:
-        raise ValueError('Offsets must be positive whole minutes, e.g. 60,15')
+        raise ValueError('Offsets must be positive whole minutes, e.g. 60,15,1')
+    if (not vals and not allow_empty) or (vals and vals[-1] <= 0):
+        raise ValueError('Offsets must be positive whole minutes, e.g. 60,15,1')
     return vals
 
 
@@ -174,9 +174,10 @@ def ended_watches(limit=50):
 
 
 # ---- alerts ----
-def mark_sent(alert_id, now, msg_id):
-    q("UPDATE alerts SET status='sent', last_sent_ts=?, send_count=send_count+1, last_msg_id=?"
-      " WHERE id=? AND status IN ('pending', 'sent')", (int(now), msg_id, alert_id))
+def mark_sent(alert_id, now, msg_id, status='sent'):
+    """'sent' = awaiting ✅ (repeats); 'delivered' = one-off notice, done."""
+    q("UPDATE alerts SET status=?, last_sent_ts=?, send_count=send_count+1, last_msg_id=?"
+      " WHERE id=? AND status IN ('pending', 'sent')", (status, int(now), msg_id, alert_id))
 
 
 def ack(who, now, alert_id=None):

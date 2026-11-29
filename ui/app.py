@@ -173,16 +173,24 @@ def alert_status():
 def settings_section():
     st.subheader('Settings')
     with st.form('settings'):
-        offs = st.text_input('Reminder offsets (minutes before end, comma-separated)', db.setting('offsets'))
+        offs = st.text_input('Reminder offsets (minutes before end, comma-separated)', db.setting('offsets'),
+                             help='Each one sends a Telegram reminder that many minutes before an auction ends.')
+        acks = st.text_input('Reminders that need ✅ (repeat until acknowledged)', db.setting('ack_offsets'),
+                             help='These get a ✅ Got it button and repeat until someone taps it or the auction ends. '
+                                  'The others are sent once. Leave empty for none.')
         rep = st.number_input('Repeat unacknowledged reminders every (minutes)', 1, 120, int(db.setting('repeat_min')))
         chat = st.text_input('Telegram chat ID', db.setting('chat_id'), help='Send /start to the bot to see this chat ID.')
         if st.form_submit_button('Save'):
             try:
                 vals = db.parse_offsets(offs)
+                ack_vals = db.parse_offsets(acks, allow_empty=True)
+                if not set(ack_vals) <= set(vals):
+                    raise ValueError('Every reminder that needs ✅ must also be in the reminder offsets.')
             except ValueError as e:
                 st.error(str(e))
             else:
                 db.set_setting('offsets', ','.join(map(str, vals)))
+                db.set_setting('ack_offsets', ','.join(map(str, ack_vals)))
                 db.set_setting('repeat_min', int(rep))
                 db.set_setting('chat_id', chat.strip())
                 db.ensure_alerts()

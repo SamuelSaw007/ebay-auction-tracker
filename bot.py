@@ -39,8 +39,10 @@ def send(text, alert_id=None, chat=None):
     return tg('sendMessage', **p)['message_id']
 
 
-def alert_text(w, offset_min, now=None, acked_by=None):
-    t = (f"⏰ <b>{offset_min}m reminder</b>\n{html.escape(w['title'])}\n"
+def alert_text(w, offset_min, now=None, acked_by=None, needs_ack=False):
+    head = ('🚨 <b>1 minute left!</b>' if offset_min <= 1 else
+            f"⏰ <b>{offset_min}m reminder</b>" + (' · tap ✅ to stop the repeats' if needs_ack else ''))
+    t = (f"{head}\n{html.escape(w['title'])}\n"
          f"Current bid: <b>{html.escape(str(w['price']))}</b> ({w['bids']} bids)\n"
          f"Ends: {db.fmt_kl(w['end_ts'])} ({db.left(w['end_ts'], now)} left)\n{html.escape(w['url'])}")
     return t + (f'\n\n✅ Acknowledged by {html.escape(acked_by)}' if acked_by else '')
@@ -52,14 +54,24 @@ def fetch_watch(w):
 
 def tick(now, send=send, fetch=fetch_watch):
     """One pass of the alert state machine (auctions only):
-    pending --(fire_ts reached)--> sent --(every repeat_min)--> sent ... --(ack)--> acked
+    offsets in ack_offsets:  pending --(fire_ts)--> sent --(every repeat_min)--> sent ... --(ack)--> acked
+    other offsets (60m, 1m): pending --(fire_ts)--> delivered   (sent once, no button)
     pending/sent --(auction ends / removed / 404)--> expired"""
     for w in db.q('SELECT id FROM watches WHERE active=1 AND auction=1 AND end_ts<=?', (now,)):
         db.deactivate(w['id'])
     repeat = int(db.setting('repeat_min')) * 60
-    due = db.q("SELECT a.id, a.watch_id, a.offset_min FROM alerts a JOIN watches w ON w.id=a.watch_id"
+    ack_offs = set(db.parse_offsets(db.setting('ack_offsets'), allow_empty=True))
+    due = db.q("SELECT a.id, a.watch_id, a.offset_min, a.status FROM alerts a JOIN watches w ON w.id=a.watch_id"
                " WHERE w.active=1 AND ((a.status='pending' AND a.fire_ts<=?) OR (a.status='sent' AND a.last_sent_ts<=?))"
                " ORDER BY a.fire_ts", (now + SLACK, now - repeat + SLACK))
+    # After missed ticks several reminders can be due at once: send only the latest, mark older ones missed.
+    latest = {}
+    for a in due:
+        if a['status'] == 'pending':
+            latest[a['watch_id']] = min(latest.get(a['watch_id'], a['offset_min']), a['offset_min'])
+    for a in [a for a in due if a['status'] == 'pending' and a['offset_min'] > latest[a['watch_id']]]:
+        db.q("UPDATE alerts SET status='expired' WHERE id=? AND status='pending'", (a['id'],))
+        due.remove(a)
     fresh = {}
     for a in due:
         wid = a['watch_id']
@@ -87,7 +99,9 @@ def tick(now, send=send, fetch=fetch_watch):
         if w is None:
             continue
         try:
-            db.mark_sent(a['id'], now, send(alert_text(w, a['offset_min'], now), a['id']))
+            needs_ack = a['offset_min'] in ack_offs
+            mid = send(alert_text(w, a['offset_min'], now, needs_ack=needs_ack), a['id'] if needs_ack else None)
+            db.mark_sent(a['id'], now, mid, 'sent' if needs_ack else 'delivered')
         except Exception as e:
             log.warning('send alert %s failed, will retry: %s', a['id'], e)
 
