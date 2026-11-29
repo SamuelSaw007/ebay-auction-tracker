@@ -1,6 +1,5 @@
 [server]
 fileWatcherType = "none"  # code only changes via redeploy on Streamlit Cloud; saves threads/memory
-enableStaticServing = true  # serves ui/static/ (the logo used as page background)
 
 [theme]
 # Shapes palette: dusk maroon / plum from the logo

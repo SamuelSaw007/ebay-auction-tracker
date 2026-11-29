@@ -1,6 +1,6 @@
 """Streamlit UI. Reads/writes the shared DB only — never sends Telegram messages (the Vercel bot does that).
 Run: streamlit run ui/app.py"""
-import glob, hmac, html, importlib, os, re, sys, time
+import base64, glob, hmac, html, importlib, mimetypes, os, re, sys, time
 from datetime import datetime, time as dtime, timedelta
 import streamlit as st
 
@@ -16,12 +16,23 @@ for _m in (ebay, db):
         importlib.reload(_m)
         _m._loaded_mtime = _mt
 
-LOGO = next(iter(sorted(glob.glob(os.path.join(HERE, 'static', 'logo.*')))), None)  # ui/static/ is served at app/static/
+LOGO = next(iter(sorted(glob.glob(os.path.join(HERE, 'static', 'logo.*')))), None)
 st.set_page_config(page_title='Shapes · eBay tracker', page_icon=LOGO or '⏰', layout='wide')
+
+
+@st.cache_resource
+def data_uri(path):
+    """Embed an image in the page itself: on Streamlit Cloud the app runs in a frame under an extra path,
+    where relative static-file URLs (app/static/...) don't resolve."""
+    with open(path, 'rb') as f:
+        return f"data:{mimetypes.guess_type(path)[0] or 'image/jpeg'};base64,{base64.b64encode(f.read()).decode()}"
+
+
+LOGO_URI = data_uri(LOGO) if LOGO else ''
 
 # Logo blurred into a page background under a maroon gradient (blur so its "SHAPES." text doesn't compete);
 # gradient sidebar and primary buttons. ::before/::after sit behind the content inside .stApp's isolated stack.
-BG = f"url('app/static/{os.path.basename(LOGO)}') center / cover" if LOGO else 'none'
+BG = f"url('{LOGO_URI}') center / cover" if LOGO else 'none'
 st.markdown(f"""<style>
 .stApp {{ background: #140a0f; isolation: isolate; }}
 .stApp::before {{ content: ''; position: fixed; inset: -40px; z-index: -1; background: {BG}; filter: blur(18px) saturate(1.15); }}
@@ -44,7 +55,7 @@ def password_gate():
     _, mid, _ = st.columns([1, 1, 1])
     with mid:
         if LOGO:
-            st.image(LOGO, width='stretch')
+            st.html(f'<img src="{LOGO_URI}" alt="Shapes" style="width:100%; border-radius:14px; display:block">')
         with st.form('login'):
             pw = st.text_input('Password', type='password')
             ok = st.form_submit_button('Enter', type='primary', width='stretch')
