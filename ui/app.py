@@ -1,12 +1,20 @@
 """Streamlit UI. Reads/writes the shared DB only — never sends Telegram messages (the Vercel bot does that).
 Run: streamlit run ui/app.py"""
-import glob, hmac, html, os, re, sys, time
+import glob, hmac, html, importlib, os, re, sys, time
 from datetime import datetime, time as dtime, timedelta
 import streamlit as st
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import db, ebay
+
+# Streamlit Cloud pulls new code and reruns this script without restarting, so db.py / ebay.py would stay the
+# old version in memory (e.g. "module 'db' has no attribute ..."). Reload them whenever their file changed.
+for _m in (ebay, db):
+    _mt = os.path.getmtime(_m.__file__)
+    if getattr(_m, '_loaded_mtime', None) != _mt:
+        importlib.reload(_m)
+        _m._loaded_mtime = _mt
 
 LOGO = next(iter(sorted(glob.glob(os.path.join(HERE, 'static', 'logo.*')))), None)  # ui/static/ is served at app/static/
 st.set_page_config(page_title='Shapes · eBay tracker', page_icon=LOGO or '⏰', layout='wide')
