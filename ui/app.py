@@ -1,11 +1,32 @@
-"""Streamlit UI. Reads/writes the shared DB only — never sends Telegram messages (bot.py does that).
-Run: streamlit run app.py"""
-import time
+"""Streamlit UI. Reads/writes the shared DB only — never sends Telegram messages (the Vercel bot does that).
+Run: streamlit run ui/app.py"""
+import hmac, os, sys, time
 import streamlit as st
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import db, ebay
 
 st.set_page_config(page_title='eBay auction tracker', page_icon='⏰', layout='wide')
-db.init()
+
+
+def password_gate():
+    """APP_PASSWORD (Streamlit secret / .env) protects the public URL; unset = no gate (local use)."""
+    want = os.environ.get('APP_PASSWORD', '')
+    if not want or st.session_state.get('authed'):
+        return
+    with st.form('login'):
+        pw = st.text_input('Password', type='password')
+        ok = st.form_submit_button('Enter')
+    if ok and hmac.compare_digest(pw.encode(), want.encode()):
+        st.session_state.authed = True
+        st.rerun()
+    if ok:
+        st.error('Wrong password.')
+    st.stop()
+
+
+password_gate()
+st.cache_resource(db.init)()  # create tables once per server, not on every rerun
 
 
 def md(s):
@@ -123,7 +144,7 @@ def settings_section():
                 st.success('Saved. Reminders whose time already passed are marked expired.')
     if st.button('Send test message'):
         db.queue_test()
-        st.success('Queued — the bot sends it within ~10 s if it is running.')
+        st.success('Queued — it goes out on the next cron tick (within about a minute).')
     last = db.last_outbox()
     if last:
         state = (f"sent {db.fmt_kl(last['sent_at'])}" if last['sent_at'] else

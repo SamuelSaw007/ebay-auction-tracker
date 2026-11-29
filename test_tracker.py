@@ -3,6 +3,7 @@ import os, tempfile, unittest
 from unittest import mock
 
 os.environ['TRACKER_DB'] = os.path.join(tempfile.mkdtemp(), 'test.db')
+os.environ['DATABASE_URL'] = ''  # never touch Supabase from tests, even if .env has it
 import db, ebay, bot
 
 END = 1_800_000_000  # fake auction end
@@ -164,6 +165,25 @@ class StateMachine(unittest.TestCase):
         self.tick(END - 30 * MIN)
         self.assertEqual(self.sent, [])
         self.assertIsNotNone(db.add_watch(item(), 'test', END - 3 * 3600), 'removed item can be re-added')
+
+    def test_tick_lease_blocks_overlap(self):
+        self.assertTrue(db.claim_tick(1000))
+        self.assertFalse(db.claim_tick(1010), 'second overlapping cron call must not run')
+        self.assertTrue(db.claim_tick(1060), 'lease expires if a call crashed')
+        db.release_tick()
+        self.assertTrue(db.claim_tick(1061))
+        db.release_tick()
+        with mock.patch.object(bot, 'tick'), mock.patch.object(bot, 'flush_outbox'):
+            self.assertEqual(bot.run_tick(2000), 'ok')
+            self.assertTrue(db.claim_tick(2001), 'run_tick releases the lease')
+
+    def test_request_secrets(self):
+        with mock.patch.dict(os.environ, {'CRON_SECRET': 's3cret'}):
+            self.assertTrue(bot.authorized('s3cret', 'CRON_SECRET'))
+            self.assertFalse(bot.authorized('wrong', 'CRON_SECRET'))
+            self.assertFalse(bot.authorized(None, 'CRON_SECRET'))
+        with mock.patch.dict(os.environ, {'CRON_SECRET': ''}):
+            self.assertFalse(bot.authorized('', 'CRON_SECRET'), 'unset secret must refuse, not allow')
 
     def test_callback_button_acks_and_edits(self):
         db.add_watch(item(), 'test', END - 3 * 3600)

@@ -1,54 +1,70 @@
 # eBay auction tracker
 
-Two processes share one SQLite file (`tracker.db`, WAL mode):
+Paste an eBay auction link; get Telegram reminders 60 and 15 minutes before it ends, repeated every 3 minutes
+until someone taps **✅ Got it**. Fully hosted: no PC needs to stay on.
 
-| File | Role |
-|---|---|
-| `app.py` | Streamlit UI: preview and add auctions, watchlist, reminder status, settings. Never sends Telegram messages. |
-| `bot.py` | Telegram bot: the **only** process that schedules and sends reminders. Also accepts pasted links, `/list`, `/ack`. |
-| `db.py` | Shared SQLite layer (watches, alerts, settings, outbox). |
-| `ebay.py` | eBay Browse API: OAuth token, `get_item_by_legacy_id`, link and short-link parsing, marketplace mapping. |
+| Piece | Where it runs | What it does |
+|---|---|---|
+| `ui/app.py` | Streamlit Community Cloud | Preview/add auctions, watchlist, reminder status, settings. Never sends Telegram messages. |
+| `api/telegram.py` | Vercel (webhook) | Telegram calls it instantly on every message / button tap: links, `/list`, `/ack`, ✅. |
+| `api/tick.py` | Vercel, called every minute by cron-job.org | Sends due reminders and repeats, expires ended auctions, sends test messages. |
+| `db.py` | Supabase Postgres | Shared state. Falls back to a local SQLite file when `DATABASE_URL` is unset (tests). |
+| `bot.py` / `ebay.py` | (shared code) | Reminder state machine + Telegram calls / eBay Browse API lookups. |
 
-## Setup
+Reminders can arrive up to ~1 minute off schedule (cron-job.org's smallest interval); they fire up to 30 s early
+rather than late. States: `pending → sent → (resent…) → acked`, or `pending/sent → expired`
+(auction ended, removed, or 404). A reminder whose time had already passed when the watch was added is `expired`.
+
+## Secrets
+
+All live in `.env` locally (never committed) and are copied into each service's settings:
+
+| Name | Vercel | Streamlit | What |
+|---|---|---|---|
+| `DATABASE_URL` | ✓ | ✓ | Supabase → **Connect** → **Transaction pooler** URI (port 6543), password filled in |
+| `EBAY_APP_ID`, `EBAY_CERT_ID` | ✓ | ✓ | eBay developer keys |
+| `TELEGRAM_BOT_TOKEN` | ✓ | | From @BotFather |
+| `TELEGRAM_WEBHOOK_SECRET` | ✓ | | Random; Telegram sends it with every webhook call |
+| `CRON_SECRET` | ✓ | | Random; cron-job.org sends it as `Authorization: Bearer …` |
+| `APP_PASSWORD` | | ✓ | Password for the Streamlit page (unset = no password) |
+
+## Deploy (one time)
+
+1. **Supabase**: new project (pick the Singapore region). Copy the Transaction pooler URI into `DATABASE_URL` in `.env`.
+2. **Vercel**: *Add New → Project →* import this GitHub repo, framework preset **Other**, add the Vercel secrets
+   above under *Environment Variables*, deploy. Note the URL, e.g. `https://ebay-auction-tracker.vercel.app`.
+3. **Create tables + connect Telegram** (locally, with `.env` filled in):
+   ```powershell
+   pip install -r ui/requirements.txt
+   python setup_webhook.py https://<your-project>.vercel.app
+   ```
+4. **cron-job.org**: new cron job, URL `https://<your-project>.vercel.app/api/tick`, every 1 minute,
+   *Advanced → Headers*: `Authorization` = `Bearer <CRON_SECRET>`. Turn on failure notifications.
+5. **Streamlit Community Cloud**: *Create app →* this repo, branch `main`, main file `ui/app.py`.
+   *Advanced settings → Secrets* (TOML):
+   ```toml
+   DATABASE_URL = "postgresql://..."
+   EBAY_APP_ID = "..."
+   EBAY_CERT_ID = "..."
+   APP_PASSWORD = "..."
+   ```
+6. **Telegram group**: in @BotFather `/setprivacy` → your bot → **Disable** (so it sees pasted links), add the bot to
+   the group, send `/start` there, and paste the chat ID it replies with into the Streamlit **Alerts → Settings**.
+   Press **Send test message**.
+
+Pushing to `main` redeploys Vercel and Streamlit automatically.
+
+## Local use
 
 ```powershell
-pip install -r requirements.txt
-copy .env.example .env   # then fill in the eBay and Telegram credentials
+streamlit run ui/app.py
 ```
-
-## Run
 
 ```powershell
 python bot.py
 ```
 
-```powershell
-streamlit run app.py
-```
-
-**`bot.py` must stay running on an always-on machine.** If it's not running, no reminders go out.
-The Streamlit app can be opened and closed whenever you like. Both processes rebuild everything
-from the DB, so you can restart either one at any time.
-
-First run: send `/start` to the bot in Telegram. It replies with the chat ID. Put that in
-**Alerts → Settings → Telegram chat ID**, then press **Send test message**. Once a chat ID is set,
-the bot only accepts commands from that chat.
-
-## How reminders work
-
-- Each watch gets one reminder per offset (default 60 and 15 minutes before the end). If you add
-  a watch after an offset's time has already passed, that reminder is marked `expired` instead
-  of firing late.
-- When a reminder fires, the bot re-fetches the listing and sends the title, current bid, end time
-  (MYT) and link, with a **✅ Got it** button.
-- If it isn't acknowledged, the bot resends it every *N* minutes (default 3) until it's acked or the
-  auction ends. When the auction ends, outstanding reminders become `expired`.
-- To acknowledge: tap the button (acks that reminder), or send `/ack` (acks every outstanding
-  reminder). The message is edited to show "Acknowledged by &lt;name&gt;".
-- If the listing returns 404, the bot sends one warning and stops watching it.
-- The bot re-reads the DB every 30 s, so watches and settings changed in Streamlit are picked up.
-
-States: `pending → sent → (sent again…) → acked`, or `pending/sent → expired`.
+(`bot.py` runs a single tick, i.e. what cron-job.org triggers each minute.)
 
 ## Tests
 
@@ -56,5 +72,5 @@ States: `pending → sent → (sent again…) → acked`, or `pending/sent → e
 python -m unittest -v test_tracker
 ```
 
-Covers link parsing, alert-time calculation, and the repeat/ack/expire state machine with a fake
-clock. No network, temp DB.
+Link parsing, alert-time calculation, the repeat/ack/expire state machine with a fake clock, the overlapping-tick
+lock and request-secret checks. Uses a temp SQLite DB, never Supabase or the network.

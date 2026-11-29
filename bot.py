@@ -1,13 +1,19 @@
-"""Telegram bot: the only process that schedules and sends. All state lives in the DB, so a restart picks up
-exactly where it left off. Uses the plain Telegram Bot HTTP API (long polling) via requests.
-Run: python bot.py   (keep it running on an always-on machine)"""
-import html, logging, os, time
+"""Telegram bot logic: the only code that schedules and sends. Stateless; everything lives in the DB.
+Runs serverless on Vercel: api/telegram.py (webhook) calls handle(), api/tick.py (cron-job.org, every minute)
+calls run_tick(). `python bot.py` runs one tick locally for debugging."""
+import hmac, html, logging, os, time
 import requests
 import db, ebay
 
 log = logging.getLogger('bot')
 TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '')
-SYNC_EVERY = 30
+SLACK = 30  # shortcut: cron ticks once a minute, so fire up to 30 s early rather than up to a minute late
+
+
+def authorized(given, env_name):
+    """Constant-time check of a request secret against an env var; refuses when the env var is unset."""
+    want = os.environ.get(env_name, '')
+    return bool(want) and hmac.compare_digest((given or '').encode(), want.encode())
 
 
 def tg(method, **params):
@@ -49,7 +55,7 @@ def tick(now, send=send, fetch=lambda w: ebay.fetch(w['item_id'], w['marketplace
     repeat = int(db.setting('repeat_min')) * 60
     due = db.q("SELECT a.id, a.watch_id, a.offset_min FROM alerts a JOIN watches w ON w.id=a.watch_id"
                " WHERE w.active=1 AND ((a.status='pending' AND a.fire_ts<=?) OR (a.status='sent' AND a.last_sent_ts<=?))"
-               " ORDER BY a.fire_ts", (now, now - repeat))
+               " ORDER BY a.fire_ts", (now + SLACK, now - repeat + SLACK))
     fresh = {}
     for a in due:
         wid = a['watch_id']
@@ -161,42 +167,26 @@ def flush_outbox():
     for r in db.q('SELECT * FROM outbox WHERE sent_at IS NULL AND error IS NULL ORDER BY id'):
         try:
             send(r['text'])
-            db.x('UPDATE outbox SET sent_at=? WHERE id=?', (int(time.time()), r['id']))
+            db.q('UPDATE outbox SET sent_at=? WHERE id=?', (int(time.time()), r['id']))
         except Exception as e:
-            db.x('UPDATE outbox SET error=? WHERE id=?', (str(e), r['id']))
+            db.q('UPDATE outbox SET error=? WHERE id=?', (str(e), r['id']))
 
 
-def main():
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
-    if not TOKEN:
-        raise SystemExit('TELEGRAM_BOT_TOKEN missing from .env')
-    db.init()
-    offset, last_sync = int(db.setting('tg_offset')), 0
-    log.info('bot started; db=%s', db.PATH)
-    while True:
-        now = time.time()
-        try:
-            if now - last_sync >= SYNC_EVERY:
-                db.ensure_alerts(now)  # picks up watches / setting changes made in Streamlit
-                last_sync = now
-            tick(now)
-            flush_outbox()
-        except Exception:
-            log.exception('tick failed')
-        try:
-            updates = tg('getUpdates', offset=offset, timeout=10, allowed_updates=['message', 'callback_query'])
-        except Exception as e:
-            log.warning('getUpdates failed: %s', e)
-            time.sleep(5)
-            continue
-        for u in updates:
-            offset = u['update_id'] + 1
-            db.set_setting('tg_offset', offset)  # saved before handling so a bad update isn't replayed forever
-            try:
-                handle(u, time.time())
-            except Exception:
-                log.exception('update failed')
+def run_tick(now=None):
+    """One cron call: pick up new watches/settings from the UI, send due reminders, send test messages."""
+    now = now or time.time()
+    if not db.claim_tick(now):
+        return 'busy'  # previous call still running
+    try:
+        db.ensure_alerts(now)
+        tick(now)
+        flush_outbox()
+        return 'ok'
+    finally:
+        db.release_tick()
 
 
 if __name__ == '__main__':
-    main()
+    logging.basicConfig(level=logging.INFO)
+    db.init()
+    print(run_tick())
