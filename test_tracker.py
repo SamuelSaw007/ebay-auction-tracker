@@ -302,7 +302,7 @@ class StateMachine(unittest.TestCase):
         b = db.add_watch(item('600000000002'), 'test', END - 3 * 3600)
         calls = self.msg('/remove')
         kb = calls[0][1]['reply_markup']['inline_keyboard']
-        self.assertEqual([row[0]['callback_data'] for row in kb], [f'rm:{a}', f'rm:{b}'])
+        self.assertEqual([row[0]['callback_data'] for row in kb], [f'rm:{a}', f'rm:{b}', 'rmall'])
         self.assertTrue(kb[0][0]['text'].startswith('🗑 '))
 
         calls = self.tap(f'rm:{a}')
@@ -315,6 +315,33 @@ class StateMachine(unittest.TestCase):
 
         calls = self.tap(f'rm:{a}')                    # second tap on a stale menu
         self.assertEqual([p['text'] for m, p in calls if m == 'answerCallbackQuery'], ['Already removed'])
+
+    def test_remove_all_needs_confirm(self):
+        ids = [db.add_watch(item(f'70000000000{i}'), 'test', END - 3 * 3600) for i in range(3)]
+        kb = self.msg('/remove')[0][1]['reply_markup']['inline_keyboard']
+        self.assertEqual(kb[-1][0], {'text': '🗑 Remove all (3)', 'callback_data': 'rmall'})
+
+        calls = self.tap('rmall')                        # first tap only asks
+        self.assertEqual(len(db.active_watches()), 3)
+        confirm = [p for m, p in calls if m == 'editMessageText'][0]
+        self.assertEqual([b['callback_data'] for b in confirm['reply_markup']['inline_keyboard'][0]], ['rmall!', 'rmno'])
+
+        self.tap('rmno')                                 # cancel keeps everything
+        self.assertEqual(len(db.active_watches()), 3)
+
+        calls = self.tap('rmall!')                       # confirm removes all, stops their reminders
+        self.assertEqual(db.active_watches(), [])
+        self.assertEqual({r['status'] for r in db.q('SELECT status FROM alerts')}, {'expired'})
+        done = [p for m, p in calls if m == 'editMessageText'][0]
+        self.assertIn('Removed all 3 watches (by Sam)', done['text'])
+
+        calls = self.tap('rmall!')                       # stale confirm button
+        self.assertIn('already empty', [p for m, p in calls if m == 'editMessageText'][0]['text'])
+
+    def test_remove_all_hidden_for_single_watch(self):
+        db.add_watch(item('700000000009'), 'test', END - 3 * 3600)
+        kb = self.msg('/remove')[0][1]['reply_markup']['inline_keyboard']
+        self.assertEqual(len(kb), 1)
 
     def test_remove_by_link(self):
         a = db.add_watch(item('600000000003'), 'test', END - 3 * 3600)

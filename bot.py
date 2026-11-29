@@ -189,8 +189,34 @@ def remove_menu(chat):
     rows = db.active_watches()
     if not rows:
         return send('Nothing on the watchlist to remove.', chat=chat)
-    return send('Tap a watch to remove it:', chat=chat, buttons=[
-        [(f"🗑 {w['title'][:45]}{'…' if len(w['title']) > 45 else ''}", f"rm:{w['id']}")] for w in rows])
+    buttons = [[(f"🗑 {w['title'][:45]}{'…' if len(w['title']) > 45 else ''}", f"rm:{w['id']}")] for w in rows]
+    if len(rows) > 1:
+        buttons.append([(f'🗑 Remove all ({len(rows)})', 'rmall')])
+    return send('Tap a watch to remove it:', chat=chat, buttons=buttons)
+
+
+def remove_all_callback(cq, who):
+    """'rmall' asks to confirm (a stray tap in the group must not wipe the list); 'rmall!' removes; 'rmno' cancels."""
+    chat, mid, data = cq['message']['chat']['id'], cq['message']['message_id'], cq['data']
+    edit = lambda text, buttons=None: tg('editMessageText', chat_id=chat, message_id=mid, parse_mode='HTML', text=text,
+                                         **({'reply_markup': {'inline_keyboard': [[{'text': t, 'callback_data': d}
+                                             for t, d in row] for row in buttons]}} if buttons else {}))
+    rows = db.active_watches()
+    if data == 'rmno':
+        tg('answerCallbackQuery', callback_query_id=cq['id'], text='Cancelled')
+        return edit('Cancelled. Nothing was removed.')
+    if not rows:
+        tg('answerCallbackQuery', callback_query_id=cq['id'], text='Nothing to remove')
+        return edit('The watchlist is already empty.')
+    if data == 'rmall':
+        tg('answerCallbackQuery', callback_query_id=cq['id'])
+        return edit(f'Remove <b>all {len(rows)}</b> watches? Their reminders and price checks stop.',
+                    [[('🗑 Yes, remove all', 'rmall!'), ('Cancel', 'rmno')]])
+    for w in rows:
+        db.deactivate(w['id'])
+    tg('answerCallbackQuery', callback_query_id=cq['id'], text='Removed all')
+    return edit(f'🗑 Removed all {len(rows)} watches (by {html.escape(who)}):\n' +
+                '\n'.join(f"• {html.escape(w['title'])}" for w in rows))
 
 
 def remove_item(arg, who, chat):
@@ -213,6 +239,8 @@ def handle(u, now):
         if allowed and str(cq['message']['chat']['id']) != allowed:
             return
         who = name(cq['from'])
+        if cq.get('data') in ('rmall', 'rmall!', 'rmno'):
+            return remove_all_callback(cq, who)
         if cq.get('data', '').startswith('rm:'):  # 🗑 button from the /remove menu
             try:
                 w = db.watch(int(cq['data'][3:]))
