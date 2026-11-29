@@ -48,7 +48,7 @@ def alert_text(w, offset_min, now=None, acked_by=None, needs_ack=False):
             f"⏰ <b>{offset_min}m reminder</b>" + (' · tap ✅ to stop the repeats' if needs_ack else ''))
     t = (f"{head}\n{html.escape(w['title'])}\n"
          f"Current bid: <b>{html.escape(str(w['price']))}</b> ({w['bids']} bids)\n"
-         + (f"Your max: <b>{money(w['max_bid'], w['price'])}</b>{' ⚠️ exceeded' if over_max(w) else ''}\n"
+         + (f"Your max: <b>{max_label(w)}</b>{' ⚠️ exceeded' if over_max(w) else ''}\n"
             if w.get('max_bid') else '') +
          f"Ends: {db.fmt_kl(w['end_ts'])} ({db.left(w['end_ts'], now)} left)\n{html.escape(w['url'])}")
     return t + (f'\n\n✅ Acknowledged by {html.escape(acked_by)}' if acked_by else '')
@@ -60,19 +60,37 @@ def money(value, like_price):
     return f"{value:,.2f}{' ' + cur[0] if cur else ''}"
 
 
+def max_label(w):
+    """'36.39 USD' or, when typed in another currency, '36.39 USD (150.00 MYR)'."""
+    return money(w['max_bid'], w['price']) + (f" ({html.escape(w['max_input'])})" if w.get('max_input') else '')
+
+
 def over_max(w):
     p = ebay.price_value(w['price'])
     return bool(w.get('max_bid')) and p is not None and p > w['max_bid']
 
 
-MAX_RE = re.compile(r'(?<![\w.,])\$?(\d{1,3}(?:,\d{3})+|\d{1,8})(\.\d{1,2})?(?![\w.,])')
+CUR_ALIAS = {'RM': 'MYR', '$': 'USD', 'US$': 'USD', 'S$': 'SGD', 'SG$': 'SGD', 'A$': 'AUD', 'AU$': 'AUD', 'C$': 'CAD',
+             'CA$': 'CAD', 'HK$': 'HKD', 'NZ$': 'NZD', '£': 'GBP', '€': 'EUR', '¥': 'JPY'}
+NOT_CUR = {'MAX', 'BID', 'FOR', 'AND', 'THE', 'PLS', 'TOP', 'LIM'}  # 3-letter words that aren't currency codes
+MAX_RE = re.compile(r'(?<![\w.,])(?:(?P<pre>[a-z]{1,3}\$|[a-z]{2,3}|[$£€¥])\s*[:=]?\s*)?'
+                    r'(?P<num>\d{1,3}(?:,\d{3})+|\d{1,8})(?P<dec>\.\d{1,2})?(?![\d.,]?\d)'
+                    r'(?:\s*(?P<post>[a-z]{2,3})\b)?', re.I)
+
+
+def cur_code(token):
+    t = (token or '').upper()
+    return CUR_ALIAS.get(t) or (t if len(t) == 3 and t.isalpha() and t not in NOT_CUR else None)
 
 
 def parse_max(text):
-    """Max bid typed next to a link: 'https://ebay.us/x 500', '500 <link>', 'max $1,250.50'. None if absent.
+    """Max bid typed next to a link -> (amount, currency code or None for the listing's own currency), or None.
+    Takes '<link> 500', '<link>, max 150 MYR', 'max: 150myr', 'RM150', 'myr 150', 'US$1,250.50', '£80'.
     Links are stripped first; a bare 12-digit item number is too long to be read as an amount."""
     m = MAX_RE.search(re.sub(r'\S*(?:/|ebay\.)\S*', ' ', text))
-    return float(m.group(1).replace(',', '') + (m.group(2) or '')) if m else None
+    if not m:
+        return None
+    return float(m['num'].replace(',', '') + (m['dec'] or '')), cur_code(m['post']) or cur_code(m['pre'])
 
 
 def apply_max(w, now, send=send):
@@ -84,12 +102,12 @@ def apply_max(w, now, send=send):
     link = f"{html.escape(w['title'])}\n{html.escape(w['url'])}"
     if p >= m * OVER:
         db.deactivate(w['id'])  # one message only, even if the send fails
-        send(f"🗑 <b>Removed</b>: bid {html.escape(w['price'])} is {p / m - 1:.0%} over your max {money(m, w['price'])}"
+        send(f"🗑 <b>Removed</b>: bid {html.escape(w['price'])} is {p / m - 1:.0%} over your max {max_label(w)}"
              f" (limit +{OVER - 1:.0%})\n{link}")
         return None
     if p > m and not w['max_state']:
         db.q('UPDATE watches SET max_state=1 WHERE id=?', (w['id'],))
-        send(f"⚠️ <b>Over your max bid</b>: {html.escape(w['price'])} &gt; {money(m, w['price'])}\n"
+        send(f"⚠️ <b>Over your max bid</b>: {html.escape(w['price'])} &gt; {max_label(w)}\n"
              f"It will be removed automatically at {money(m * OVER, w['price'])} (+{OVER - 1:.0%}).\n{link}")
     return w
 
@@ -231,7 +249,7 @@ def list_text(now):
         return 'No active watches. Paste an eBay link to add one.'
     return '\n\n'.join(f"• <a href=\"{html.escape(w['url'])}\">{html.escape(w['title'])}</a>\n  " +
                        (f"{html.escape(str(w['price']))} ({w['bids']} bids)"
-                        + (f" · max {money(w['max_bid'], w['price'])}{' ⚠️' if over_max(w) else ''}" if w['max_bid'] else '') +
+                        + (f" · max {max_label(w)}{' ⚠️' if over_max(w) else ''}" if w['max_bid'] else '') +
                         f" — ends {db.fmt_kl(w['end_ts'])} ({db.left(w['end_ts'], now)} left)" if w['auction'] else
                         f"Buy It Now {html.escape(str(w['price']))}") for w in rows)
 
@@ -246,24 +264,36 @@ def add_from_text(text, who, now):
     err = ebay.problem(it, now)
     if err:
         return err
-    mx = parse_max(text) if it['auction'] else None  # max bid only applies to auctions
-    mx = mx if mx and mx > 0 else None
+    got = parse_max(text) if it['auction'] else None  # max bid only applies to auctions
+    mx = typed = None
+    if got and got[0] > 0:
+        amount, cur = got
+        listing_cur = ebay.currency(it['price'])
+        if cur and listing_cur and cur != listing_cur:
+            try:  # shortcut: converted once, at today's rate; re-paste the link to refresh it
+                mx = round(ebay.convert(amount, cur, listing_cur), 2)
+            except ValueError as e:
+                return f'Not added: {html.escape(str(e))}'
+            typed = f'{amount:,.2f} {cur}'
+        else:
+            mx = amount
+    label = lambda: max_label({'max_bid': mx, 'price': it['price'], 'max_input': typed})
     p = ebay.price_value(it['price'])
     if mx and p is not None and p >= mx * OVER:
         return (f"Not added: the bid is already {html.escape(it['price'])}, {p / mx - 1:.0%} over your max"
-                f" {money(mx, it['price'])} (auto-remove limit is +{OVER - 1:.0%}).")
-    if db.add_watch(it, who, now, mx) is None:
+                f" {label()} (auto-remove limit is +{OVER - 1:.0%}).")
+    if db.add_watch(it, who, now, mx, typed) is None:
         old = next(iter(db.q('SELECT id FROM watches WHERE item_id=? AND active=1', (it['item_id'],))), None)
         if mx and old:  # re-pasting a watched auction with an amount changes its max
-            db.set_max(old['id'], mx)
-            return f"Max bid set to <b>{money(mx, it['price'])}</b> for {html.escape(it['title'])}."
-        return 'Already on the watchlist.' + (' Paste the link with an amount (e.g. <code>link 500</code>) to set a max bid.'
+            db.set_max(old['id'], mx, typed)
+            return f"Max bid set to <b>{label()}</b> for {html.escape(it['title'])}."
+        return 'Already on the watchlist.' + (' Paste the link with an amount (e.g. <code>link, max 150 MYR</code>) to set a max bid.'
                                               if it['auction'] else '')
     if not it['auction']:
         return (f"👀 Watching (Buy It Now): {html.escape(it['title'])}\nPrice: {html.escape(it['price'])}\n"
                 f"I'll message here if the price drops or it sells (checked every {BIN_EVERY // 60} min).")
     return (f"👀 Watching: {html.escape(it['title'])}\nCurrent bid: {html.escape(it['price'])} ({it['bids']} bids)\n" +
-            (f"Max bid: <b>{money(mx, it['price'])}</b> (warned when passed, removed at {money(mx * OVER, it['price'])})\n"
+            (f"Max bid: <b>{label()}</b> (warned when passed, removed at {money(mx * OVER, it['price'])})\n"
              if mx else '') +
             f"Ends: {db.fmt_kl(it['end_ts'])} ({db.left(it['end_ts'], now)} left)\nReminders: {db.setting('offsets')} min before end")
 
@@ -350,7 +380,7 @@ def handle(u, now):
     cmd = text.split()[0].split('@')[0].lower()
     if cmd == '/start':
         return send(f'Hi! Paste an eBay link (auction or Buy It Now) to watch it. Put an amount after an auction link'
-                    f' (e.g. <code>link 500</code>) to set your max bid.\n/list — active watches\n'
+                    f' (e.g. <code>link, max 150 MYR</code>; no currency = the listing\'s) to set your max bid.\n/list — active watches\n'
                     f'/remove — remove a watch (or /remove &lt;link&gt;)\n/ack — acknowledge all alerts\n\n'
                     f'This chat ID is <code>{chat}</code> — put it in the Streamlit Alerts settings.', chat=chat)
     if allowed and chat != allowed:

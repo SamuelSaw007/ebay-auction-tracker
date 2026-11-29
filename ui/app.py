@@ -113,21 +113,31 @@ def preview_section():
             if it['auction']:
                 st.markdown(f"**Auction** · current bid **{md(it['price'])}** · {it['bids']} bids  \n**Ends:** {db.fmt_kl(it['end_ts'])}")
                 countdown(it['end_ts'])
-                cur = str(it['price']).split()[1:2]
-                mx = st.number_input(f"Max bid ({cur[0] if cur else 'listing currency'}), optional", min_value=0.0,
-                                     value=None, step=10.0, help="You'll get a Telegram message when the bid passes it, "
+                lcur = ebay.currency(it['price'])
+                a, b = st.columns([3, 1])
+                amt = a.number_input('Max bid, optional', min_value=0.0, value=None, step=10.0,
+                                     help="You'll get a Telegram message when the bid passes it, "
                                      "and the watch is removed once the bid is 20% over it.")
+                cur = b.selectbox('Currency', list(dict.fromkeys(c for c in (lcur, 'MYR', 'USD', 'GBP', 'EUR', 'SGD', 'AUD') if c)))
             else:
-                mx = None
+                amt = None
                 st.markdown(f"**Buy It Now** · **{md(it['price'])}**  \n"
                             f"Checked every 15 min; you'll get a Telegram message if the price drops or it sells.")
             p = ebay.price_value(it['price'])
             if st.button('Confirm & add', type='primary'):
+                mx = typed = None
+                if amt:
+                    try:
+                        mx = round(ebay.convert(amt, cur, lcur), 2) if lcur and cur != lcur else amt
+                        typed = f'{amt:,.2f} {cur}' if lcur and cur != lcur else None
+                    except ValueError as e:
+                        st.error(str(e))
+                        return
                 if ebay.problem(it):
                     st.error(ebay.problem(it))
                 elif mx and p is not None and p >= mx * 1.2:
                     st.error(f"The bid is already {p / mx - 1:.0%} over that max; it would be removed straight away.")
-                elif db.add_watch(it, 'streamlit', max_bid=mx or None) is None:
+                elif db.add_watch(it, 'streamlit', max_bid=mx or None, max_input=typed) is None:
                     st.error('This item is already on the watchlist.')
                 else:
                     st.session_state.pop('preview')
@@ -152,7 +162,7 @@ def watchlist():
         c[1].markdown(f"[{md(w['title'])}]({w['url']})  \n" +
                       (':gray-badge[Auction]' if w['auction'] else ':red-badge[Buy It Now]') +
                       (f" :{'red' if (ebay.price_value(w['price']) or 0) > w['max_bid'] else 'green'}"
-                       f"-badge[Max {w['max_bid']:,.2f}]" if w.get('max_bid') else ''))
+                       f"-badge[Max {w['max_bid']:,.2f}{' = ' + w['max_input'] if w.get('max_input') else ''}]" if w.get('max_bid') else ''))
         if w['auction']:
             c[2].write(f"{w['price']} ({w['bids']} bids)")
             c[3].write(db.fmt_kl(w['end_ts']))

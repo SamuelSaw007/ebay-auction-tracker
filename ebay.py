@@ -101,6 +101,29 @@ def price_value(price):
         return None
 
 
+def currency(price):
+    """'809.95 USD' -> 'USD' ('' if missing)."""
+    parts = str(price).split()
+    return parts[1].upper() if len(parts) > 1 else ''
+
+
+def convert(amount, frm, to):
+    """amount in `frm` -> `to`, at the European Central Bank's latest daily rate (frankfurter.dev, free, no key).
+    Raises ValueError with a user-facing message."""
+    frm, to = frm.upper(), to.upper()
+    if frm == to or not to:
+        return amount
+    try:
+        r = requests.get('https://api.frankfurter.dev/v1/latest', params={'amount': amount, 'from': frm, 'to': to}, timeout=15)
+    except requests.RequestException as e:
+        raise ValueError(f'Currency conversion failed ({e}); try again, or give the max in {to}.')
+    if r.status_code == 404:
+        raise ValueError(f"Unknown or unsupported currency: {frm}. Use a code like MYR, USD, GBP, EUR, SGD.")
+    if not r.ok or to not in r.json().get('rates', {}):
+        raise ValueError(f'Currency conversion {frm} → {to} failed; give the max in {to} instead.')
+    return float(r.json()['rates'][to])
+
+
 def problem(it, now=None):
     """Why this listing can't be watched, or None. Auctions must be live; Buy It Now must be in stock."""
     now = now or time.time()

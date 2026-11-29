@@ -239,8 +239,16 @@ class StateMachine(unittest.TestCase):
         self.assertEqual(db.watch(wid)['active'], 0)
 
     def test_parse_max(self):
-        cases = {'https://ebay.us/m/abc 500': 500.0, '500 https://ebay.us/m/abc': 500.0,
-                 'max $1,250.50 https://www.ebay.com/itm/123456789012': 1250.5, 'ebay.com/itm/123456789012 99.9': 99.9,
+        L = 'https://ebay.us/m/abc'
+        cases = {f'{L} 500': (500.0, None), f'500 {L}': (500.0, None), f'{L} max 150': (150.0, None),
+                 'max $1,250.50 https://www.ebay.com/itm/123456789012': (1250.5, 'USD'),
+                 'ebay.com/itm/123456789012 99.9': (99.9, None),
+                 f'{L}, max 150 MYR': (150.0, 'MYR'), f'{L}, max 150 myr': (150.0, 'MYR'), f'{L} max150myr': (150.0, 'MYR'),
+                 f'{L} max: 150 MYR': (150.0, 'MYR'), f'{L} max=150MYR': (150.0, 'MYR'), f'{L} RM150': (150.0, 'MYR'),
+                 f'{L} rm 150': (150.0, 'MYR'), f'{L} MYR 150': (150.0, 'MYR'), f'{L}\nmax bid 150 MYR': (150.0, 'MYR'),
+                 f'max 150 MYR {L}': (150.0, 'MYR'), f'{L}, max 150 MYR pls': (150.0, 'MYR'),
+                 f'{L} £80': (80.0, 'GBP'), f'{L} 80 gbp': (80.0, 'GBP'), f'{L} S$1,500.5': (1500.5, 'SGD'),
+                 f'{L} 150 bid': (150.0, None),
                  '123456789012': None, 'https://ebay.io/m/f89iGA': None, 'https://www.ebay.com/itm/123456789012': None}
         for text, want in cases.items():
             self.assertEqual(bot.parse_max(text), want, text)
@@ -297,6 +305,21 @@ class StateMachine(unittest.TestCase):
             self.assertIn('Already on the watchlist', bot.add_from_text('https://ebay.us/m/x', 'Sam', END - 3600))
         with mock.patch.object(ebay, 'lookup', return_value=item('3' * 12)):
             self.assertIn('Not added', bot.add_from_text('https://ebay.us/m/y 40', 'Sam', END - 3600))  # 50 is +25%
+        with mock.patch.object(ebay, 'lookup', return_value=item('5' * 12) | {'price': '30.00 USD'}), \
+                mock.patch.object(ebay, 'convert', return_value=36.387) as cv:
+            r = bot.add_from_text('https://ebay.us/m/w, max 150 MYR', 'Sam', END - 3600)
+            cv.assert_called_once_with(150.0, 'MYR', 'USD')
+            self.assertIn('Max bid: <b>36.39 USD (150.00 MYR)</b>', r)
+            w = db.q('SELECT * FROM watches WHERE item_id=?', ('5' * 12,))[0]
+            self.assertEqual((w['max_bid'], w['max_input']), (36.39, '150.00 MYR'))
+            self.assertIn('36.39 USD (150.00 MYR)', bot.alert_text(w, 15, END - 900))
+        with mock.patch.object(ebay, 'lookup', return_value=item('6' * 12)), \
+                mock.patch.object(ebay, 'convert', side_effect=ValueError('Unknown or unsupported currency: XYZ.')):
+            self.assertIn('Unknown or unsupported currency', bot.add_from_text('https://ebay.us/m/v max 150 xyz', 'Sam', END - 3600))
+            self.assertFalse(db.is_watched('6' * 12), 'a max that cannot be converted is not silently dropped')
+        with mock.patch.object(ebay, 'lookup', return_value=item('7' * 12)), mock.patch.object(ebay, 'convert') as cv:
+            bot.add_from_text('https://ebay.us/m/u max 60 usd', 'Sam', END - 3600)
+            cv.assert_not_called()  # same currency as the listing
         bin_ = item('4' * 12, end=0) | {'auction': False, 'available': True}
         with mock.patch.object(ebay, 'lookup', return_value=bin_):
             bot.add_from_text('https://ebay.us/m/z 40', 'Sam', END - 3600)
