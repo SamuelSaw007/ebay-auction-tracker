@@ -1,13 +1,14 @@
 """Telegram bot logic: the only code that schedules and sends. Stateless; everything lives in the DB.
 Runs serverless on Vercel: api/telegram.py (webhook) calls handle(), api/tick.py (cron-job.org, every minute)
 calls run_tick(). `python bot.py` runs one tick locally for debugging."""
-import hmac, html, logging, os, time
+import hmac, html, logging, os, re, time
 import requests
 import db, ebay
 
 log = logging.getLogger('bot')
 TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '')
 SLACK = 30  # shortcut: cron ticks once a minute, so fire up to 30 s early rather than up to a minute late
+OVER = 1.2  # an auction is removed once its price is 20% over the max bid
 
 
 def authorized(given, env_name):
@@ -47,8 +48,50 @@ def alert_text(w, offset_min, now=None, acked_by=None, needs_ack=False):
             f"⏰ <b>{offset_min}m reminder</b>" + (' · tap ✅ to stop the repeats' if needs_ack else ''))
     t = (f"{head}\n{html.escape(w['title'])}\n"
          f"Current bid: <b>{html.escape(str(w['price']))}</b> ({w['bids']} bids)\n"
+         + (f"Your max: <b>{money(w['max_bid'], w['price'])}</b>{' ⚠️ exceeded' if over_max(w) else ''}\n"
+            if w.get('max_bid') else '') +
          f"Ends: {db.fmt_kl(w['end_ts'])} ({db.left(w['end_ts'], now)} left)\n{html.escape(w['url'])}")
     return t + (f'\n\n✅ Acknowledged by {html.escape(acked_by)}' if acked_by else '')
+
+
+def money(value, like_price):
+    """500 with '809.95 USD' -> '500.00 USD' (a max bid is in the listing's currency)."""
+    cur = str(like_price).split()[1:2]
+    return f"{value:,.2f}{' ' + cur[0] if cur else ''}"
+
+
+def over_max(w):
+    p = ebay.price_value(w['price'])
+    return bool(w.get('max_bid')) and p is not None and p > w['max_bid']
+
+
+MAX_RE = re.compile(r'(?<![\w.,])\$?(\d{1,3}(?:,\d{3})+|\d{1,8})(\.\d{1,2})?(?![\w.,])')
+
+
+def parse_max(text):
+    """Max bid typed next to a link: 'https://ebay.us/x 500', '500 <link>', 'max $1,250.50'. None if absent.
+    Links are stripped first; a bare 12-digit item number is too long to be read as an amount."""
+    m = MAX_RE.search(re.sub(r'\S*(?:/|ebay\.)\S*', ' ', text))
+    return float(m.group(1).replace(',', '') + (m.group(2) or '')) if m else None
+
+
+def apply_max(w, now, send=send):
+    """After a price refresh: notify once when the bid passes the max; remove at max x OVER.
+    Returns the watch, or None if it was removed."""
+    p, m = ebay.price_value(w['price']), w.get('max_bid')
+    if not m or p is None:
+        return w
+    link = f"{html.escape(w['title'])}\n{html.escape(w['url'])}"
+    if p >= m * OVER:
+        db.deactivate(w['id'])  # one message only, even if the send fails
+        send(f"🗑 <b>Removed</b>: bid {html.escape(w['price'])} is {p / m - 1:.0%} over your max {money(m, w['price'])}"
+             f" (limit +{OVER - 1:.0%})\n{link}")
+        return None
+    if p > m and not w['max_state']:
+        db.q('UPDATE watches SET max_state=1 WHERE id=?', (w['id'],))
+        send(f"⚠️ <b>Over your max bid</b>: {html.escape(w['price'])} &gt; {money(m, w['price'])}\n"
+             f"It will be removed automatically at {money(m * OVER, w['price'])} (+{OVER - 1:.0%}).\n{link}")
+    return w
 
 
 def fetch_watch(w):
@@ -82,8 +125,16 @@ def tick(now, send=send, fetch=fetch_watch):
             w = db.watch(wid)
             try:
                 it = fetch(w)
-                db.update_watch(wid, it)
+                db.update_watch(wid, it, int(now))
                 w = db.watch(wid)
+                if w['end_ts'] > now:
+                    try:
+                        w = apply_max(w, now, send)
+                    except Exception as e:
+                        log.warning('max-bid notice %s failed: %s', w['item_id'], e)
+                    if w is None:  # removed: 20% over the max, so no reminder
+                        fresh[wid] = None
+                        continue
             except ebay.NotFound:
                 fresh[wid] = None
                 db.deactivate(wid)  # one warning only, even if the send fails
@@ -140,6 +191,25 @@ def check_bins(now, send=send, fetch=fetch_watch):
             log.warning('Buy It Now notify %s failed: %s', w['item_id'], e)
 
 
+def check_max(now, send=send, fetch=fetch_watch):
+    """Auctions with a max bid: re-check every 5 min, every minute in the last 15 min."""
+    for w in db.q('SELECT * FROM watches WHERE active=1 AND auction=1 AND max_bid IS NOT NULL AND end_ts > ?'
+                  ' AND COALESCE(checked_ts, 0) <= ? - CASE WHEN end_ts - ? <= 900 THEN 50 ELSE 290 END',
+                  (now, now, now)):
+        try:
+            it = fetch(w)
+        except ebay.NotFound:
+            continue  # the reminder path sends the 404 warning
+        except Exception as e:
+            log.warning('max-bid check %s failed: %s', w['item_id'], e)
+            continue
+        db.update_watch(w['id'], it, int(now))
+        try:
+            apply_max(db.watch(w['id']), now, send)
+        except Exception as e:
+            log.warning('max-bid notice %s failed: %s', w['item_id'], e)
+
+
 def edit_acked(rows, who, extra_msg_ids=()):
     for r in rows:
         w = db.watch(r['watch_id'])
@@ -160,8 +230,9 @@ def list_text(now):
     if not rows:
         return 'No active watches. Paste an eBay link to add one.'
     return '\n\n'.join(f"• <a href=\"{html.escape(w['url'])}\">{html.escape(w['title'])}</a>\n  " +
-                       (f"{html.escape(str(w['price']))} ({w['bids']} bids) — ends {db.fmt_kl(w['end_ts'])}"
-                        f" ({db.left(w['end_ts'], now)} left)" if w['auction'] else
+                       (f"{html.escape(str(w['price']))} ({w['bids']} bids)"
+                        + (f" · max {money(w['max_bid'], w['price'])}{' ⚠️' if over_max(w) else ''}" if w['max_bid'] else '') +
+                        f" — ends {db.fmt_kl(w['end_ts'])} ({db.left(w['end_ts'], now)} left)" if w['auction'] else
                         f"Buy It Now {html.escape(str(w['price']))}") for w in rows)
 
 
@@ -175,12 +246,25 @@ def add_from_text(text, who, now):
     err = ebay.problem(it, now)
     if err:
         return err
-    if db.add_watch(it, who, now) is None:
-        return 'Already on the watchlist.'
+    mx = parse_max(text) if it['auction'] else None  # max bid only applies to auctions
+    mx = mx if mx and mx > 0 else None
+    p = ebay.price_value(it['price'])
+    if mx and p is not None and p >= mx * OVER:
+        return (f"Not added: the bid is already {html.escape(it['price'])}, {p / mx - 1:.0%} over your max"
+                f" {money(mx, it['price'])} (auto-remove limit is +{OVER - 1:.0%}).")
+    if db.add_watch(it, who, now, mx) is None:
+        old = next(iter(db.q('SELECT id FROM watches WHERE item_id=? AND active=1', (it['item_id'],))), None)
+        if mx and old:  # re-pasting a watched auction with an amount changes its max
+            db.set_max(old['id'], mx)
+            return f"Max bid set to <b>{money(mx, it['price'])}</b> for {html.escape(it['title'])}."
+        return 'Already on the watchlist.' + (' Paste the link with an amount (e.g. <code>link 500</code>) to set a max bid.'
+                                              if it['auction'] else '')
     if not it['auction']:
         return (f"👀 Watching (Buy It Now): {html.escape(it['title'])}\nPrice: {html.escape(it['price'])}\n"
                 f"I'll message here if the price drops or it sells (checked every {BIN_EVERY // 60} min).")
-    return (f"👀 Watching: {html.escape(it['title'])}\nCurrent bid: {html.escape(it['price'])} ({it['bids']} bids)\n"
+    return (f"👀 Watching: {html.escape(it['title'])}\nCurrent bid: {html.escape(it['price'])} ({it['bids']} bids)\n" +
+            (f"Max bid: <b>{money(mx, it['price'])}</b> (warned when passed, removed at {money(mx * OVER, it['price'])})\n"
+             if mx else '') +
             f"Ends: {db.fmt_kl(it['end_ts'])} ({db.left(it['end_ts'], now)} left)\nReminders: {db.setting('offsets')} min before end")
 
 
@@ -265,7 +349,8 @@ def handle(u, now):
         return
     cmd = text.split()[0].split('@')[0].lower()
     if cmd == '/start':
-        return send(f'Hi! Paste an eBay link (auction or Buy It Now) to watch it.\n/list — active watches\n'
+        return send(f'Hi! Paste an eBay link (auction or Buy It Now) to watch it. Put an amount after an auction link'
+                    f' (e.g. <code>link 500</code>) to set your max bid.\n/list — active watches\n'
                     f'/remove — remove a watch (or /remove &lt;link&gt;)\n/ack — acknowledge all alerts\n\n'
                     f'This chat ID is <code>{chat}</code> — put it in the Streamlit Alerts settings.', chat=chat)
     if allowed and chat != allowed:
@@ -303,6 +388,7 @@ def run_tick(now=None):
         db.ensure_alerts(now)
         tick(now)
         check_bins(now)
+        check_max(now)
         flush_outbox()
         return 'ok'
     finally:

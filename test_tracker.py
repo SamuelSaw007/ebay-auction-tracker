@@ -238,6 +238,71 @@ class StateMachine(unittest.TestCase):
         self.assertIn('Sold or ended', self.sent[0][0])
         self.assertEqual(db.watch(wid)['active'], 0)
 
+    def test_parse_max(self):
+        cases = {'https://ebay.us/m/abc 500': 500.0, '500 https://ebay.us/m/abc': 500.0,
+                 'max $1,250.50 https://www.ebay.com/itm/123456789012': 1250.5, 'ebay.com/itm/123456789012 99.9': 99.9,
+                 '123456789012': None, 'https://ebay.io/m/f89iGA': None, 'https://www.ebay.com/itm/123456789012': None}
+        for text, want in cases.items():
+            self.assertEqual(bot.parse_max(text), want, text)
+
+    def test_max_bid_warns_once_then_removes_at_20_percent(self):
+        T = END - 3 * 3600
+        wid = db.add_watch(item(), 'test', T, max_bid=100)
+        check = lambda t: bot.check_max(t, send=self.send, fetch=self.fetch)
+        self.fetched = item() | {'price': '100.00 USD'}
+        check(T + 5 * MIN)                                 # equal to max: not "exceeded"
+        self.assertEqual(self.sent, [])
+        self.fetched = item() | {'price': '105.00 USD'}
+        check(T + 6 * MIN)                                 # too soon: every 5 min until the last 15
+        self.assertEqual(self.sent, [])
+        check(T + 10 * MIN)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('Over your max', self.sent[0][0])
+        self.assertIn('120.00 USD', self.sent[0][0], 'says where it gets removed')
+        check(T + 15 * MIN)
+        self.assertEqual(len(self.sent), 1, 'over-max notice only once')
+        self.fetched = item() | {'price': '120.00 USD'}
+        check(T + 20 * MIN)                                # exactly +20%: removed
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn('Removed', self.sent[1][0])
+        self.assertEqual(db.watch(wid)['active'], 0)
+        self.assertEqual(db.q("SELECT COUNT(*) AS n FROM alerts WHERE watch_id=? AND status='pending'", (wid,))[0]['n'], 0)
+
+    def test_max_bid_checked_every_minute_near_end_and_via_reminders(self):
+        T = END - 14 * MIN
+        db.add_watch(item(), 'test', END - 3 * 3600, max_bid=40)
+        db.q('UPDATE watches SET checked_ts=?', (T - 60,))
+        self.fetched = item() | {'price': '45.00 USD'}
+        bot.check_max(T, send=self.send, fetch=self.fetch)  # last 15 min: one minute is enough
+        self.assertIn('Over your max', self.sent[0][0])
+        self.fetched = item() | {'price': '60.00 USD'}     # the 1m reminder's refresh removes it; no reminder sent
+        self.tick(END - MIN)
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn('Removed', self.sent[1][0])
+
+    def test_reminder_shows_max(self):
+        w = db.watch(db.add_watch(item(), 'test', END - 3600, max_bid=40))
+        self.assertIn('Your max: <b>40.00 USD</b> ⚠️ exceeded', bot.alert_text(w, 15, END - 900))
+        self.assertNotIn('Your max', bot.alert_text(db.watch(db.add_watch(item('2' * 12), 'test', END - 3600)), 15))
+
+    def test_intake_sets_and_updates_max(self):
+        with mock.patch.object(ebay, 'lookup', return_value=item()):
+            r = bot.add_from_text('https://ebay.us/m/x 45', 'Sam', END - 3600)
+            self.assertIn('Max bid: <b>45.00 USD</b>', r)
+            self.assertEqual(db.q('SELECT max_bid FROM watches')[0]['max_bid'], 45)
+            db.q('UPDATE watches SET max_state=1')
+            self.assertIn('Max bid set to <b>70.00 USD</b>', bot.add_from_text('https://ebay.us/m/x 70', 'Sam', END - 3600))
+            w = db.q('SELECT * FROM watches')[0]
+            self.assertEqual((w['max_bid'], w['max_state']), (70, 0), 're-paste changes the max and re-arms the notice')
+            self.assertIn('Already on the watchlist', bot.add_from_text('https://ebay.us/m/x', 'Sam', END - 3600))
+        with mock.patch.object(ebay, 'lookup', return_value=item('3' * 12)):
+            self.assertIn('Not added', bot.add_from_text('https://ebay.us/m/y 40', 'Sam', END - 3600))  # 50 is +25%
+        bin_ = item('4' * 12, end=0) | {'auction': False, 'available': True}
+        with mock.patch.object(ebay, 'lookup', return_value=bin_):
+            bot.add_from_text('https://ebay.us/m/z 40', 'Sam', END - 3600)
+            self.assertIsNone(db.q('SELECT max_bid FROM watches WHERE item_id=?', ('4' * 12,))[0]['max_bid'],
+                              'Buy It Now ignores an amount')
+
     def test_calendar_query(self):
         T = END - 3 * 86400
         db.add_watch(item('500000000001', end=END), 'test', T)                    # live auction in range

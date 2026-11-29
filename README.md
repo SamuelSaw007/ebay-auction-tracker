@@ -3,6 +3,10 @@
 Paste an eBay auction link; get Telegram reminders 60 and 15 minutes before it ends, repeated every 3 minutes
 until someone taps **✅ Got it**. Fully hosted: no PC needs to stay on.
 
+**Max bid:** put an amount after an auction link (`https://ebay.us/m/abc 500`, in the listing's currency) or fill
+it in on the preview card. You get one Telegram message when the bid passes it, and the watch is removed once the bid
+is 20% over it. Re-paste a watched link with a new amount to change it.
+
 | Piece | Where it runs | What it does |
 |---|---|---|
 | `ui/app.py` | Streamlit Community Cloud | Preview/add auctions, watchlist, reminder status, settings. Never sends Telegram messages. |

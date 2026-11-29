@@ -62,7 +62,8 @@ def init():
                 run(stmt)
         cols = {r['name'] for r in run("SELECT column_name AS name FROM information_schema.columns WHERE table_name='watches'")} \
             if DATABASE_URL else {r['name'] for r in run('PRAGMA table_info(watches)')}
-        for col, ddl in (('auction', 'INTEGER NOT NULL DEFAULT 1'), ('checked_ts', 'BIGINT')):  # added after first deploy
+        for col, ddl in (('auction', 'INTEGER NOT NULL DEFAULT 1'), ('checked_ts', 'BIGINT'),  # added after first deploy
+                         ('max_bid', 'DOUBLE PRECISION'), ('max_state', 'INTEGER NOT NULL DEFAULT 0')):  # max_state 1 = "over max" sent
             if col not in cols:
                 run(f'ALTER TABLE watches ADD COLUMN {col} {ddl}')
         if DATABASE_URL:  # RLS with no policies: Supabase's public REST API can't touch these; our direct login still can
@@ -125,13 +126,13 @@ def ensure_alerts(now=None):
         run(f"DELETE FROM alerts WHERE status='pending' AND offset_min NOT IN ({','.join('?' * len(offs))})", offs)
 
 
-def add_watch(it, added_by, now=None):
+def add_watch(it, added_by, now=None, max_bid=None):
     """Returns the new watch id, or None if this item is already actively watched."""
     now = int(now or time.time())
     r = q('INSERT INTO watches(item_id, marketplace, title, url, image_url, end_ts, price, bids, added_by, created_at,'
-          ' auction, checked_ts) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id',
+          ' auction, checked_ts, max_bid) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id',
           (it['item_id'], it['marketplace'], it['title'], it['url'], it['image_url'], it['end_ts'],
-           it['price'], it['bids'], added_by, now, int(it.get('auction', True)), now))
+           it['price'], it['bids'], added_by, now, int(it.get('auction', True)), now, max_bid))
     if not r:
         return None
     ensure_alerts(now)
@@ -141,6 +142,11 @@ def add_watch(it, added_by, now=None):
 def update_watch(wid, it, checked_ts=None):
     q('UPDATE watches SET title=?, image_url=?, end_ts=?, price=?, bids=?, checked_ts=COALESCE(?, checked_ts) WHERE id=?',
       (it['title'], it['image_url'], it['end_ts'], it['price'], it['bids'], checked_ts, wid))
+
+
+def set_max(wid, max_bid):
+    """New max bid (None clears it); the "over your max" notice can fire again."""
+    q('UPDATE watches SET max_bid=?, max_state=0 WHERE id=?', (max_bid, wid))
 
 
 def deactivate(wid):

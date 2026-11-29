@@ -113,13 +113,21 @@ def preview_section():
             if it['auction']:
                 st.markdown(f"**Auction** · current bid **{md(it['price'])}** · {it['bids']} bids  \n**Ends:** {db.fmt_kl(it['end_ts'])}")
                 countdown(it['end_ts'])
+                cur = str(it['price']).split()[1:2]
+                mx = st.number_input(f"Max bid ({cur[0] if cur else 'listing currency'}), optional", min_value=0.0,
+                                     value=None, step=10.0, help="You'll get a Telegram message when the bid passes it, "
+                                     "and the watch is removed once the bid is 20% over it.")
             else:
+                mx = None
                 st.markdown(f"**Buy It Now** · **{md(it['price'])}**  \n"
                             f"Checked every 15 min; you'll get a Telegram message if the price drops or it sells.")
+            p = ebay.price_value(it['price'])
             if st.button('Confirm & add', type='primary'):
                 if ebay.problem(it):
                     st.error(ebay.problem(it))
-                elif db.add_watch(it, 'streamlit') is None:
+                elif mx and p is not None and p >= mx * 1.2:
+                    st.error(f"The bid is already {p / mx - 1:.0%} over that max; it would be removed straight away.")
+                elif db.add_watch(it, 'streamlit', max_bid=mx or None) is None:
                     st.error('This item is already on the watchlist.')
                 else:
                     st.session_state.pop('preview')
@@ -142,7 +150,9 @@ def watchlist():
         if w['image_url']:
             c[0].image(re.sub(r's-l\d+', 's-l225', w['image_url']), width=72)  # eBay serves smaller sizes by URL
         c[1].markdown(f"[{md(w['title'])}]({w['url']})  \n" +
-                      (':gray-badge[Auction]' if w['auction'] else ':red-badge[Buy It Now]'))
+                      (':gray-badge[Auction]' if w['auction'] else ':red-badge[Buy It Now]') +
+                      (f" :{'red' if (ebay.price_value(w['price']) or 0) > w['max_bid'] else 'green'}"
+                       f"-badge[Max {w['max_bid']:,.2f}]" if w.get('max_bid') else ''))
         if w['auction']:
             c[2].write(f"{w['price']} ({w['bids']} bids)")
             c[3].write(db.fmt_kl(w['end_ts']))
