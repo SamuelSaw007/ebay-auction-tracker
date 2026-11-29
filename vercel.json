@@ -1,4 +1,5 @@
 {
+  "regions": ["sin1"],
   "functions": {
     "api/*.py": { "includeFiles": "{bot,db,ebay}.py", "maxDuration": 60 }
   }
