@@ -2,9 +2,9 @@
 fileWatcherType = "none"  # code only changes via redeploy on Streamlit Cloud; saves threads/memory
 
 [theme]
-# Same dark navy / cyan palette as the Trading OS app
+# Shapes palette: dusk maroon / plum from the logo
 base = "dark"
-primaryColor = "#22d3ee"
-backgroundColor = "#070b14"
-secondaryBackgroundColor = "#0f1729"
-textColor = "#e8edf7"
+primaryColor = "#b0384b"
+backgroundColor = "#140a0f"
+secondaryBackgroundColor = "#24121b"
+textColor = "#f5e9ec"

@@ -60,6 +60,11 @@ def init():
         for stmt in SCHEMA.format(pk=pk).split(';'):
             if stmt.strip():
                 run(stmt)
+        cols = {r['name'] for r in run("SELECT column_name AS name FROM information_schema.columns WHERE table_name='watches'")} \
+            if DATABASE_URL else {r['name'] for r in run('PRAGMA table_info(watches)')}
+        for col, ddl in (('auction', 'INTEGER NOT NULL DEFAULT 1'), ('checked_ts', 'BIGINT')):  # added after first deploy
+            if col not in cols:
+                run(f'ALTER TABLE watches ADD COLUMN {col} {ddl}')
         if DATABASE_URL:  # RLS with no policies: Supabase's public REST API can't touch these; our direct login still can
             for t in ('watches', 'alerts', 'settings', 'outbox'):
                 run(f'ALTER TABLE {t} ENABLE ROW LEVEL SECURITY')
@@ -112,7 +117,7 @@ def ensure_alerts(now=None):
     with tx() as run:
         have = {(r['watch_id'], r['offset_min']) for r in run(
             'SELECT a.watch_id, a.offset_min FROM alerts a JOIN watches w ON w.id=a.watch_id WHERE w.active=1')}
-        for w in run('SELECT id, end_ts FROM watches WHERE active=1'):
+        for w in run('SELECT id, end_ts FROM watches WHERE active=1 AND auction=1'):  # Buy It Now has no reminders
             for o, fire, status in alert_times(w['end_ts'], offs, now):
                 if (w['id'], o) not in have:
                     run('INSERT INTO alerts(watch_id, offset_min, fire_ts, status) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING',
@@ -123,19 +128,19 @@ def ensure_alerts(now=None):
 def add_watch(it, added_by, now=None):
     """Returns the new watch id, or None if this item is already actively watched."""
     now = int(now or time.time())
-    r = q('INSERT INTO watches(item_id, marketplace, title, url, image_url, end_ts, price, bids, added_by, created_at)'
-          ' VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id',
+    r = q('INSERT INTO watches(item_id, marketplace, title, url, image_url, end_ts, price, bids, added_by, created_at,'
+          ' auction, checked_ts) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id',
           (it['item_id'], it['marketplace'], it['title'], it['url'], it['image_url'], it['end_ts'],
-           it['price'], it['bids'], added_by, now))
+           it['price'], it['bids'], added_by, now, int(it.get('auction', True)), now))
     if not r:
         return None
     ensure_alerts(now)
     return r[0]['id']
 
 
-def update_watch(wid, it):
-    q('UPDATE watches SET title=?, image_url=?, end_ts=?, price=?, bids=? WHERE id=?',
-      (it['title'], it['image_url'], it['end_ts'], it['price'], it['bids'], wid))
+def update_watch(wid, it, checked_ts=None):
+    q('UPDATE watches SET title=?, image_url=?, end_ts=?, price=?, bids=?, checked_ts=COALESCE(?, checked_ts) WHERE id=?',
+      (it['title'], it['image_url'], it['end_ts'], it['price'], it['bids'], checked_ts, wid))
 
 
 def deactivate(wid):
@@ -155,11 +160,11 @@ def is_watched(item_id):
 
 
 def active_watches():
-    return q('SELECT * FROM watches WHERE active=1 ORDER BY end_ts')
+    return q('SELECT * FROM watches WHERE active=1 ORDER BY auction DESC, end_ts, id')  # auctions by end time, then Buy It Now
 
 
 def ended_watches(limit=50):
-    return q('SELECT * FROM watches WHERE active=0 ORDER BY end_ts DESC LIMIT ?', (limit,))
+    return q('SELECT * FROM watches WHERE active=0 ORDER BY COALESCE(checked_ts, end_ts) DESC, id DESC LIMIT ?', (limit,))
 
 
 # ---- alerts ----
@@ -192,7 +197,7 @@ def last_outbox():
 
 # ---- formatting shared by UI and bot ----
 def fmt_kl(ts):
-    return datetime.fromtimestamp(ts, KL).strftime('%a %d %b %Y, %H:%M:%S MYT')
+    return datetime.fromtimestamp(ts, KL).strftime('%a %d %b %Y, %H:%M:%S MYT') if ts else '—'
 
 
 def left(end_ts, now=None):

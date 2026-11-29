@@ -84,19 +84,30 @@ def fetch(item_id, marketplace='EBAY_US'):
     r.raise_for_status()
     d = r.json()
     p = d.get('currentBidPrice') or d.get('price') or {}
+    stock = [a.get('estimatedAvailabilityStatus') for a in d.get('estimatedAvailabilities', [])]
     return dict(item_id=item_id, marketplace=marketplace, title=d.get('title', ''),
                 url=d.get('itemWebUrl') or f'https://www.ebay.com/itm/{item_id}',
                 image_url=(d.get('image') or {}).get('imageUrl', ''), end_ts=_ts(d.get('itemEndDate')),
                 price=f"{p.get('value', '?')} {p.get('currency', '')}".strip(), bids=int(d.get('bidCount') or 0),
-                auction='AUCTION' in d.get('buyingOptions', []))
+                auction='AUCTION' in d.get('buyingOptions', []),
+                available='OUT_OF_STOCK' not in stock)
+
+
+def price_value(price):
+    """'809.95 USD' -> 809.95 (None if unparseable)."""
+    try:
+        return float(str(price).split()[0].replace(',', ''))
+    except (ValueError, IndexError):
+        return None
 
 
 def problem(it, now=None):
-    """Why this listing can't be tracked, or None if it's a live auction."""
-    if not it['auction']:
-        return 'This is a Buy It Now listing — only auctions can be tracked.'
-    if it['end_ts'] <= (now or time.time()):
+    """Why this listing can't be watched, or None. Auctions must be live; Buy It Now must be in stock."""
+    now = now or time.time()
+    if it['auction'] and it['end_ts'] <= now:
         return 'This auction has already ended.'
+    if not it['auction'] and (not it.get('available', True) or 0 < it['end_ts'] <= now):
+        return 'This Buy It Now listing has already sold or ended.'
     return None
 
 

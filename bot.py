@@ -46,11 +46,15 @@ def alert_text(w, offset_min, now=None, acked_by=None):
     return t + (f'\n\n✅ Acknowledged by {html.escape(acked_by)}' if acked_by else '')
 
 
-def tick(now, send=send, fetch=lambda w: ebay.fetch(w['item_id'], w['marketplace'])):
-    """One pass of the alert state machine:
+def fetch_watch(w):
+    return ebay.fetch(w['item_id'], w['marketplace'])
+
+
+def tick(now, send=send, fetch=fetch_watch):
+    """One pass of the alert state machine (auctions only):
     pending --(fire_ts reached)--> sent --(every repeat_min)--> sent ... --(ack)--> acked
     pending/sent --(auction ends / removed / 404)--> expired"""
-    for w in db.q('SELECT id FROM watches WHERE active=1 AND end_ts<=?', (now,)):
+    for w in db.q('SELECT id FROM watches WHERE active=1 AND auction=1 AND end_ts<=?', (now,)):
         db.deactivate(w['id'])
     repeat = int(db.setting('repeat_min')) * 60
     due = db.q("SELECT a.id, a.watch_id, a.offset_min FROM alerts a JOIN watches w ON w.id=a.watch_id"
@@ -88,6 +92,37 @@ def tick(now, send=send, fetch=lambda w: ebay.fetch(w['item_id'], w['marketplace
             log.warning('send alert %s failed, will retry: %s', a['id'], e)
 
 
+BIN_EVERY = 15 * 60  # shortcut: eBay allows 5,000 lookups/day; 15 min x 50 Buy It Now watches = 4,800. Lower it for fewer watches.
+
+
+def check_bins(now, send=send, fetch=fetch_watch):
+    """Buy It Now watches: re-check each every BIN_EVERY; message on a price drop, and once when sold/ended."""
+    for w in db.q('SELECT * FROM watches WHERE active=1 AND auction=0 AND COALESCE(checked_ts, 0) <= ?', (now - BIN_EVERY,)):
+        link = f"{html.escape(w['title'])}\n{html.escape(w['url'])}"
+        try:
+            it = fetch(w)
+        except ebay.NotFound:
+            it = None
+        except Exception as e:
+            log.warning('Buy It Now check %s failed: %s', w['item_id'], e)
+            db.q('UPDATE watches SET checked_ts=? WHERE id=?', (int(now), w['id']))  # back off; retry next interval
+            continue
+        try:
+            if it is None or not it['available'] or 0 < it['end_ts'] <= now:
+                if it:
+                    db.update_watch(w['id'], it, int(now))
+                db.deactivate(w['id'])  # one message only, even if the send fails
+                send(f"🛑 <b>Sold or ended</b> (last price {html.escape(str((it or w)['price']))})\n{link}")
+                continue
+            db.update_watch(w['id'], it, int(now))
+            old, new = ebay.price_value(w['price']), ebay.price_value(it['price'])
+            if old and new is not None and new < old:
+                send(f"📉 <b>Price drop</b>: {html.escape(w['price'])} → <b>{html.escape(it['price'])}</b>"
+                     f" (−{(old - new) / old:.0%})\n{link}")
+        except Exception as e:
+            log.warning('Buy It Now notify %s failed: %s', w['item_id'], e)
+
+
 def edit_acked(rows, who, extra_msg_ids=()):
     for r in rows:
         w = db.watch(r['watch_id'])
@@ -106,10 +141,11 @@ def name(user):
 def list_text(now):
     rows = db.active_watches()
     if not rows:
-        return 'No active watches. Paste an eBay auction link to add one.'
-    return '\n\n'.join(f"• <a href=\"{html.escape(w['url'])}\">{html.escape(w['title'])}</a>\n"
-                       f"  {html.escape(str(w['price']))} ({w['bids']} bids) — ends {db.fmt_kl(w['end_ts'])}"
-                       f" ({db.left(w['end_ts'], now)} left)" for w in rows)
+        return 'No active watches. Paste an eBay link to add one.'
+    return '\n\n'.join(f"• <a href=\"{html.escape(w['url'])}\">{html.escape(w['title'])}</a>\n  " +
+                       (f"{html.escape(str(w['price']))} ({w['bids']} bids) — ends {db.fmt_kl(w['end_ts'])}"
+                        f" ({db.left(w['end_ts'], now)} left)" if w['auction'] else
+                        f"Buy It Now {html.escape(str(w['price']))}") for w in rows)
 
 
 def add_from_text(text, who, now):
@@ -124,6 +160,9 @@ def add_from_text(text, who, now):
         return err
     if db.add_watch(it, who, now) is None:
         return 'Already on the watchlist.'
+    if not it['auction']:
+        return (f"👀 Watching (Buy It Now): {html.escape(it['title'])}\nPrice: {html.escape(it['price'])}\n"
+                f"I'll message here if the price drops or it sells (checked every {BIN_EVERY // 60} min).")
     return (f"👀 Watching: {html.escape(it['title'])}\nCurrent bid: {html.escape(it['price'])} ({it['bids']} bids)\n"
             f"Ends: {db.fmt_kl(it['end_ts'])} ({db.left(it['end_ts'], now)} left)\nReminders: {db.setting('offsets')} min before end")
 
@@ -181,6 +220,7 @@ def run_tick(now=None):
         db.set_setting('last_tick', int(now))  # shown in the UI so a dead cron job is visible
         db.ensure_alerts(now)
         tick(now)
+        check_bins(now)
         flush_outbox()
         return 'ok'
     finally:

@@ -45,9 +45,16 @@ class LinkParsing(unittest.TestCase):
                 self.assertTrue(r.call_args.args[0].startswith('https://'))
 
     def test_problem(self):
-        self.assertIn('Buy It Now', ebay.problem(item() | {'auction': False}, END - 100))
         self.assertIn('ended', ebay.problem(item(), END + 1))
         self.assertIsNone(ebay.problem(item(), END - 1))
+        bin_ = item() | {'auction': False, 'end_ts': 0, 'available': True}
+        self.assertIsNone(ebay.problem(bin_, END), 'in-stock Buy It Now is watchable')
+        self.assertIn('sold', ebay.problem(bin_ | {'available': False}, END))
+        self.assertIn('sold', ebay.problem(bin_ | {'end_ts': END - 1}, END))
+
+    def test_price_value(self):
+        self.assertEqual(ebay.price_value('1,299.50 USD'), 1299.5)
+        self.assertIsNone(ebay.price_value('? '))
 
 
 class AlertTimes(unittest.TestCase):
@@ -170,6 +177,57 @@ class StateMachine(unittest.TestCase):
         self.tick(END - 30 * MIN)
         self.assertEqual(self.sent, [])
         self.assertIsNotNone(db.add_watch(item(), 'test', END - 3 * 3600), 'removed item can be re-added')
+
+    def test_buy_it_now_drop_and_sold(self):
+        T = END - 10 * 3600
+        bin_ = item('333333333333', end=0) | {'auction': False, 'available': True, 'price': '100.00 USD'}
+        wid = db.add_watch(bin_, 'test', T)
+        self.assertEqual(db.q('SELECT * FROM alerts WHERE watch_id=?', (wid,)), [], 'Buy It Now gets no reminders')
+        self.tick(T + 60)                                  # end_ts 0 must not count as "ended"
+        self.assertEqual(db.watch(wid)['active'], 1)
+        check = lambda t: bot.check_bins(t, send=self.send, fetch=self.fetch)
+
+        self.fetched = bin_ | {'price': '80.00 USD'}
+        check(T + 5 * MIN)                                 # too soon: checked every 15 min
+        self.assertEqual(self.sent, [])
+        check(T + 15 * MIN)                                # drop 100 -> 80
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('Price drop', self.sent[0][0])
+        self.assertIn('80.00 USD', self.sent[0][0])
+        self.assertIn('20%', self.sent[0][0])
+        self.assertEqual(db.watch(wid)['price'], '80.00 USD')
+
+        self.fetched = bin_ | {'price': '90.00 USD'}
+        check(T + 30 * MIN)                                # rise: silent, but recorded
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(db.watch(wid)['price'], '90.00 USD')
+
+        self.fetched = bin_ | {'price': '90.00 USD', 'available': False}
+        check(T + 45 * MIN)                                # sold out
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn('Sold or ended', self.sent[1][0])
+        self.assertEqual(db.watch(wid)['active'], 0)
+        check(T + 90 * MIN)
+        self.assertEqual(len(self.sent), 2, 'sold message only once')
+
+    def test_buy_it_now_404_is_sold(self):
+        wid = db.add_watch(item('444444444444', end=0) | {'auction': False, 'available': True}, 'test', END - 3600)
+        self.fetched = ebay.NotFound('x')
+        bot.check_bins(END, send=self.send, fetch=self.fetch)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('Sold or ended', self.sent[0][0])
+        self.assertEqual(db.watch(wid)['active'], 0)
+
+    def test_migration_adds_columns(self):
+        with db.tx() as run:
+            run('DROP TABLE alerts'); run('DROP TABLE watches')
+            run('CREATE TABLE watches(id INTEGER PRIMARY KEY, item_id TEXT NOT NULL, marketplace TEXT, title TEXT, url TEXT,'
+                ' image_url TEXT, end_ts BIGINT NOT NULL, price TEXT, bids INTEGER, added_by TEXT,'
+                ' active INTEGER NOT NULL DEFAULT 1, created_at BIGINT NOT NULL)')
+            run("INSERT INTO watches(item_id, end_ts, created_at, title, url) VALUES('1', 5, 1, 't', 'u')")
+        db.init()
+        w = db.q('SELECT * FROM watches')[0]
+        self.assertEqual((w['auction'], w['checked_ts']), (1, None), 'old rows become auctions')
 
     def test_tick_lease_blocks_overlap(self):
         self.assertTrue(db.claim_tick(1000))

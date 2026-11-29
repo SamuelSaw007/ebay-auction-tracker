@@ -1,12 +1,14 @@
 """Streamlit UI. Reads/writes the shared DB only — never sends Telegram messages (the Vercel bot does that).
 Run: streamlit run ui/app.py"""
-import hmac, os, sys, time
+import glob, hmac, os, re, sys, time
 import streamlit as st
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
 import db, ebay
 
-st.set_page_config(page_title='eBay auction tracker', page_icon='⏰', layout='wide')
+LOGO = next(iter(sorted(glob.glob(os.path.join(HERE, 'logo.*')))), None)  # drop logo.png / logo.jpg into ui/
+st.set_page_config(page_title='Shapes · eBay tracker', page_icon=LOGO or '⏰', layout='wide')
 
 
 def password_gate():
@@ -14,14 +16,18 @@ def password_gate():
     want = os.environ.get('APP_PASSWORD', '')
     if not want or st.session_state.get('authed'):
         return
-    with st.form('login'):
-        pw = st.text_input('Password', type='password')
-        ok = st.form_submit_button('Enter')
-    if ok and hmac.compare_digest(pw.encode(), want.encode()):
-        st.session_state.authed = True
-        st.rerun()
-    if ok:
-        st.error('Wrong password.')
+    _, mid, _ = st.columns([1, 1, 1])
+    with mid:
+        if LOGO:
+            st.image(LOGO, width='stretch')
+        with st.form('login'):
+            pw = st.text_input('Password', type='password')
+            ok = st.form_submit_button('Enter', type='primary', width='stretch')
+        if ok and hmac.compare_digest(pw.encode(), want.encode()):
+            st.session_state.authed = True
+            st.rerun()
+        if ok:
+            st.error('Wrong password.')
     st.stop()
 
 
@@ -68,11 +74,15 @@ def preview_section():
             img.image(it['image_url'])
         with info:
             st.markdown(f"#### [{md(it['title'])}]({it['url']})")
-            st.markdown(f"**Current bid:** {md(it['price'])} · {it['bids']} bids  \n**Ends:** {db.fmt_kl(it['end_ts'])}")
-            countdown(it['end_ts'])
+            if it['auction']:
+                st.markdown(f"**Auction** · current bid **{md(it['price'])}** · {it['bids']} bids  \n**Ends:** {db.fmt_kl(it['end_ts'])}")
+                countdown(it['end_ts'])
+            else:
+                st.markdown(f"**Buy It Now** · **{md(it['price'])}**  \n"
+                            f"Checked every 15 min; you'll get a Telegram message if the price drops or it sells.")
             if st.button('Confirm & add', type='primary'):
-                if time.time() >= it['end_ts']:
-                    st.error('This auction has already ended.')
+                if ebay.problem(it):
+                    st.error(ebay.problem(it))
                 elif db.add_watch(it, 'streamlit') is None:
                     st.error('This item is already on the watchlist.')
                 else:
@@ -87,26 +97,36 @@ def watchlist():
     st.subheader(f'Active watches ({len(rows)})')
     if not rows:
         st.info('No active watches yet.')
-    widths = [5, 2, 3, 2, 1]
+    widths = [1, 5, 2, 3, 2, 1]
     if rows:
-        for c, h in zip(st.columns(widths), ['Title', 'Price (bids)', 'Ends at (MYT)', 'Time left', '']):
+        for c, h in zip(st.columns(widths), ['', 'Title', 'Price', 'Ends at (MYT)', 'Time left', '']):
             c.markdown(f'**{h}**')
     for w in rows:
         c = st.columns(widths, vertical_alignment='center')
-        c[0].markdown(f"[{md(w['title'])}]({w['url']})")
-        c[1].write(f"{w['price']} ({w['bids']})")
-        c[2].write(db.fmt_kl(w['end_ts']))
-        c[3].write(db.left(w['end_ts']))
-        if c[4].button(':material/delete:', key=f"rm{w['id']}", help='Remove from watchlist'):
+        if w['image_url']:
+            c[0].image(re.sub(r's-l\d+', 's-l225', w['image_url']), width=72)  # eBay serves smaller sizes by URL
+        c[1].markdown(f"[{md(w['title'])}]({w['url']})  \n" +
+                      (':gray-badge[Auction]' if w['auction'] else ':red-badge[Buy It Now]'))
+        if w['auction']:
+            c[2].write(f"{w['price']} ({w['bids']} bids)")
+            c[3].write(db.fmt_kl(w['end_ts']))
+            c[4].write(db.left(w['end_ts']))
+        else:
+            c[2].write(w['price'])
+            c[3].write('No end time' if not w['end_ts'] else db.fmt_kl(w['end_ts']))
+            c[4].caption(f"checked {db.left(time.time(), w['checked_ts']) if w['checked_ts'] else '—'} ago")
+        if c[5].button(':material/delete:', key=f"rm{w['id']}", help='Remove from watchlist'):
             db.deactivate(w['id'])
             st.rerun()
 
     ended = db.ended_watches()
     with st.expander(f'Ended / removed ({len(ended)})'):
         if ended:
-            st.dataframe([{'Title': w['title'], 'Link': w['url'], 'Last price': w['price'], 'Bids': w['bids'],
-                           'Ended (MYT)': db.fmt_kl(w['end_ts'])} for w in ended],
-                         column_config={'Link': st.column_config.LinkColumn(display_text='open')}, hide_index=True)
+            st.dataframe([{'': w['image_url'], 'Title': w['title'], 'Type': 'Auction' if w['auction'] else 'Buy It Now',
+                           'Link': w['url'], 'Last price': w['price'],
+                           'Ended / last checked (MYT)': db.fmt_kl(w['end_ts'] if w['auction'] else w['checked_ts'])} for w in ended],
+                         column_config={'': st.column_config.ImageColumn(width='small'),
+                                        'Link': st.column_config.LinkColumn(display_text='open')}, hide_index=True)
         else:
             st.caption('Nothing yet.')
 
@@ -162,24 +182,25 @@ def settings_section():
 
 def sidebar_clock():
     """TOS-style live card: Kuala Lumpur time + countdown to the next auction ending (runs in the browser)."""
-    nxt = db.active_watches()[:1]
+    rows = db.active_watches()
+    nxt = [w for w in rows if w['auction']][:1]
     end_ms = nxt[0]['end_ts'] * 1000 if nxt else 0
-    label = f"NEXT ENDING · {len(db.active_watches())} WATCHED" if nxt else 'NO ACTIVE WATCHES'
+    label = f"NEXT AUCTION ENDS · {len(rows)} WATCHED" if nxt else f'NO AUCTIONS · {len(rows)} WATCHED'
     st.iframe(f"""
         <html><head><style>
           html, body {{ margin:0; padding:0; overflow:hidden; background:transparent; user-select:none; }}
           .card {{ font-family:'Segoe UI',system-ui,-apple-system,Roboto,Arial,sans-serif; font-variant-numeric:tabular-nums;
-                   box-sizing:border-box; padding:12px 14px; background:rgba(15,23,41,0.72); border:1px solid #1c2742; border-radius:14px; }}
-          .pill {{ display:flex; align-items:center; gap:8px; color:#93a0bb; font-size:0.66rem; letter-spacing:0.12em; }}
-          .dot {{ width:8px; height:8px; border-radius:50%; background:#34d399; box-shadow:0 0 10px #34d399; animation:pulse 2s infinite; }}
+                   box-sizing:border-box; padding:12px 14px; background:rgba(42,18,28,0.72); border:1px solid #4a2232; border-radius:14px; }}
+          .pill {{ display:flex; align-items:center; gap:8px; color:#b89aa5; font-size:0.66rem; letter-spacing:0.12em; }}
+          .dot {{ width:8px; height:8px; border-radius:50%; background:#f08a6c; box-shadow:0 0 10px #f08a6c; animation:pulse 2s infinite; }}
           @keyframes pulse {{ 50% {{ opacity:0.35; }} }}
           @media (prefers-reduced-motion: reduce) {{ .dot {{ animation:none; }} }}
-          .label {{ color:#93a0bb; font-size:0.62rem; letter-spacing:0.12em; margin-top:10px; }}
-          .time {{ color:#22d3ee; font-size:1.55rem; font-weight:700; line-height:1.25; text-shadow:0 0 14px rgba(34,211,238,0.35); }}
-          .count {{ color:#e8edf7; font-size:1.2rem; font-weight:650; line-height:1.25; }}
+          .label {{ color:#b89aa5; font-size:0.62rem; letter-spacing:0.12em; margin-top:10px; }}
+          .time {{ color:#e8707e; font-size:1.55rem; font-weight:700; line-height:1.25; text-shadow:0 0 14px rgba(232,112,126,0.35); }}
+          .count {{ color:#f5e9ec; font-size:1.2rem; font-weight:650; line-height:1.25; }}
         </style></head><body>
           <div class="card">
-            <div class="pill"><span class="dot"></span><span style="color:#34d399;font-weight:700;">KUALA LUMPUR</span><span>&middot; MYT</span></div>
+            <div class="pill"><span class="dot"></span><span style="color:#f08a6c;font-weight:700;">KUALA LUMPUR</span><span>&middot; MYT</span></div>
             <div id="t" class="time">--:--:--</div>
             <div class="label">{label}</div>
             <div id="c" class="count">{'--:--:--' if nxt else '&mdash;'}</div>
@@ -213,6 +234,8 @@ pages = {
               st.Page(settings_section, title='Settings', url_path='settings', icon=':material/settings:')],
 }
 nav = st.navigation(pages, expanded=True)
+if LOGO:
+    st.logo(LOGO, size='large')
 with st.sidebar:
     sidebar_clock()
 nav.run()
