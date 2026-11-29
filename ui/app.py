@@ -43,7 +43,7 @@ def countdown(end_ts):
 
 def preview_section():
     with st.form('lookup', border=False):
-        link = st.text_input('eBay link (full URL, ebay.us short link, or item number)')
+        link = st.text_input('eBay link (full URL, share link like ebay.io/…, or item number)')
         go = st.form_submit_button('Preview')
     if go:
         st.session_state.pop('preview', None)
@@ -97,7 +97,7 @@ def watchlist():
         c[1].write(f"{w['price']} ({w['bids']})")
         c[2].write(db.fmt_kl(w['end_ts']))
         c[3].write(db.left(w['end_ts']))
-        if c[4].button('Remove', key=f"rm{w['id']}"):
+        if c[4].button(':material/delete:', key=f"rm{w['id']}", help='Remove from watchlist'):
             db.deactivate(w['id'])
             st.rerun()
 
@@ -152,10 +152,59 @@ def settings_section():
         st.caption(f'Last test message: {state}')
 
 
-watch_tab, alert_tab = st.tabs(['Watchlist', 'Alerts'])
-with watch_tab:
+def sidebar_clock():
+    """TOS-style live card: Kuala Lumpur time + countdown to the next auction ending (runs in the browser)."""
+    nxt = db.active_watches()[:1]
+    end_ms = nxt[0]['end_ts'] * 1000 if nxt else 0
+    label = f"NEXT ENDING · {len(db.active_watches())} WATCHED" if nxt else 'NO ACTIVE WATCHES'
+    st.iframe(f"""
+        <html><head><style>
+          html, body {{ margin:0; padding:0; overflow:hidden; background:transparent; user-select:none; }}
+          .card {{ font-family:'Segoe UI',system-ui,-apple-system,Roboto,Arial,sans-serif; font-variant-numeric:tabular-nums;
+                   box-sizing:border-box; padding:12px 14px; background:rgba(15,23,41,0.72); border:1px solid #1c2742; border-radius:14px; }}
+          .pill {{ display:flex; align-items:center; gap:8px; color:#93a0bb; font-size:0.66rem; letter-spacing:0.12em; }}
+          .dot {{ width:8px; height:8px; border-radius:50%; background:#34d399; box-shadow:0 0 10px #34d399; animation:pulse 2s infinite; }}
+          @keyframes pulse {{ 50% {{ opacity:0.35; }} }}
+          @media (prefers-reduced-motion: reduce) {{ .dot {{ animation:none; }} }}
+          .label {{ color:#93a0bb; font-size:0.62rem; letter-spacing:0.12em; margin-top:10px; }}
+          .time {{ color:#22d3ee; font-size:1.55rem; font-weight:700; line-height:1.25; text-shadow:0 0 14px rgba(34,211,238,0.35); }}
+          .count {{ color:#e8edf7; font-size:1.2rem; font-weight:650; line-height:1.25; }}
+        </style></head><body>
+          <div class="card">
+            <div class="pill"><span class="dot"></span><span style="color:#34d399;font-weight:700;">KUALA LUMPUR</span><span>&middot; MYT</span></div>
+            <div id="t" class="time">--:--:--</div>
+            <div class="label">{label}</div>
+            <div id="c" class="count">{'--:--:--' if nxt else '&mdash;'}</div>
+          </div>
+          <script>
+            const end = {end_ms}, pad = n => String(n).padStart(2, '0');
+            function tick() {{
+              const now = new Date();
+              document.getElementById('t').textContent = now.toLocaleTimeString('en-MY', {{timeZone:'Asia/Kuala_Lumpur', hour12:true, hour:'2-digit', minute:'2-digit', second:'2-digit'}});
+              if (!end) return;
+              const s = Math.max(0, Math.floor((end - now) / 1000)), d = Math.floor(s / 86400);
+              document.getElementById('c').textContent = (d ? d + 'd ' : '') + pad(Math.floor(s % 86400 / 3600)) + ':' + pad(Math.floor(s % 3600 / 60)) + ':' + pad(s % 60);
+            }}
+            tick(); setInterval(tick, 1000);
+          </script>
+        </body></html>""", height=122)
+
+
+def page_watchlist():
     preview_section()
     watchlist()
-with alert_tab:
+
+
+def page_alerts():
     alert_status()
-    settings_section()
+
+
+pages = {
+    'Auctions': [st.Page(page_watchlist, title='Watchlist', url_path='watchlist', icon=':material/gavel:', default=True)],
+    'Tools': [st.Page(page_alerts, title='Alerts', url_path='alerts', icon=':material/notifications:'),
+              st.Page(settings_section, title='Settings', url_path='settings', icon=':material/settings:')],
+}
+nav = st.navigation(pages, expanded=True)
+with st.sidebar:
+    sidebar_clock()
+nav.run()

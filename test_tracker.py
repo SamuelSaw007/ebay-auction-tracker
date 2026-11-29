@@ -38,6 +38,11 @@ class LinkParsing(unittest.TestCase):
             self.assertEqual(ebay.find_item('look at this https://ebay.us/m/AbC123 nice'), ('987654321098', 'EBAY_US'))
             r.assert_called_once_with('https://ebay.us/m/AbC123')
         self.assertIsNone(ebay.find_item('no link here'))
+        resolved = 'https://www.ebay.com/itm/366845575593?var=&mkevt=1'
+        for short in ('https://ebay.io/m/f89iGA', 'ebay.io/m/f89iGA', 'https://ebay.to/abc'):
+            with mock.patch.object(ebay, 'resolve', return_value=resolved) as r:
+                self.assertEqual(ebay.find_item(short), ('366845575593', 'EBAY_US'), short)
+                self.assertTrue(r.call_args.args[0].startswith('https://'))
 
     def test_problem(self):
         self.assertIn('Buy It Now', ebay.problem(item() | {'auction': False}, END - 100))

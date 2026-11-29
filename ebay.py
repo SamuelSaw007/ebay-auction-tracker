@@ -15,7 +15,7 @@ MARKETPLACES = {
     'ebay.es': 'EBAY_ES', 'ebay.ie': 'EBAY_IE', 'ebay.at': 'EBAY_AT', 'ebay.ch': 'EBAY_CH', 'ebay.nl': 'EBAY_NL',
     'ebay.be': 'EBAY_BE', 'ebay.pl': 'EBAY_PL', 'ebay.com': 'EBAY_US',
 }
-SHORT = re.compile(r'^https?://(www\.)?ebay\.(us|to)/', re.I)
+SHORT = re.compile(r'^(https?://)?(www\.)?ebay\.(us|to|io)/', re.I)  # eBay share-button short links
 
 
 class NotFound(Exception):
@@ -63,7 +63,7 @@ def find_item(text):
     url = m.group(0) if m else (text or '').strip()
     hit = parse_link(url)
     if not hit and SHORT.match(url):
-        hit = parse_link(resolve(url))
+        hit = parse_link(resolve(url if '://' in url else 'https://' + url))
     return hit
 
 
