@@ -3,6 +3,8 @@
 Paste an eBay auction link; get Telegram reminders 60 and 15 minutes before it ends, repeated every 3 minutes
 until someone taps **✅ Got it**. Fully hosted: no PC needs to stay on.
 
+**Daily digest:** every day at 8pm MYT the bot posts the auctions ending in the next 16 hours.
+
 **Max bid:** put an amount after an auction link, e.g. `https://ebay.us/m/abc, max 150 MYR` (also `150 myr`, `RM150`,
 `max: 150MYR`, `£80`, `S$200`; a bare `$` asks which dollar; no currency = the listing's), or fill it in on the preview card. A max in another
 currency is converted once to the listing's currency at the ECB daily rate (frankfurter.dev). You get one Telegram

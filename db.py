@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 DATABASE_URL = os.environ.get('DATABASE_URL', '')
 PATH = os.environ.get('TRACKER_DB', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tracker.db'))
-DEFAULTS = {'offsets': '60,15,1', 'ack_offsets': '15', 'repeat_min': '3', 'chat_id': '', 'last_tick': ''}
+DEFAULTS = {'offsets': '60,15,1', 'ack_offsets': '15', 'repeat_min': '3', 'chat_id': '', 'last_tick': '', 'digest_day': ''}
 KL = timezone(timedelta(hours=8), 'MYT')  # Asia/Kuala_Lumpur has no DST; avoids needing tzdata
 
 SCHEMA = """

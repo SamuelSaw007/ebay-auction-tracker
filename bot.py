@@ -2,6 +2,7 @@
 Runs serverless on Vercel: api/telegram.py (webhook) calls handle(), api/tick.py (cron-job.org, every minute)
 calls run_tick(). `python bot.py` runs one tick locally for debugging."""
 import hmac, html, logging, os, re, time
+from datetime import datetime
 import requests
 import db, ebay
 
@@ -254,6 +255,23 @@ def list_text(now):
                         f"Buy It Now {html.escape(str(w['price']))}") for w in rows)
 
 
+DIGEST_HOUR, DIGEST_SPAN = 20, 16 * 3600  # 8pm MYT: auctions ending in the next 16 h
+
+
+def digest(now, send=send):
+    """Once a day, on the first tick in the 8pm MYT hour (skipped if cron is down that whole hour)."""
+    t = datetime.fromtimestamp(now, db.KL)
+    if t.hour != DIGEST_HOUR or db.setting('digest_day') == t.date().isoformat():
+        return
+    db.set_setting('digest_day', t.date().isoformat())  # one digest only, even if the send fails
+    rows = [w for w in db.auctions_between(now, now + DIGEST_SPAN, now) if w['active']]
+    send(f'🗓 <b>Auctions ending in the next 16 hours ({len(rows)})</b>\n\n' + '\n\n'.join(
+        f"• <b>{datetime.fromtimestamp(w['end_ts'], db.KL):%a %H:%M}</b> ({db.left(w['end_ts'], now)} left)"
+        f" <a href=\"{html.escape(w['url'])}\">{html.escape(w['title'])}</a>\n  {html.escape(str(w['price']))}"
+        f" ({w['bids']} bids)" + (f" · max {max_label(w)}{' ⚠️' if over_max(w) else ''}" if w['max_bid'] else '')
+        for w in rows) if rows else '🗓 No auctions ending in the next 16 hours.')
+
+
 def add_from_text(text, who, now):
     try:
         it = ebay.lookup(text)
@@ -422,6 +440,10 @@ def run_tick(now=None):
         tick(now)
         check_bins(now)
         check_max(now)
+        try:
+            digest(now)
+        except Exception as e:
+            log.warning('daily digest failed: %s', e)
         flush_outbox()
         return 'ok'
     finally:

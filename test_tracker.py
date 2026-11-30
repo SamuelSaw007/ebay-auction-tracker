@@ -331,6 +331,26 @@ class StateMachine(unittest.TestCase):
             self.assertIsNone(db.q('SELECT max_bid FROM watches WHERE item_id=?', ('4' * 12,))[0]['max_bid'],
                               'Buy It Now ignores an amount')
 
+    def test_daily_digest_8pm_myt_once(self):
+        eight_pm = 1_800_007_200 - (1_800_007_200 + 8 * 3600) % 86400 + 20 * 3600  # 20:00 MYT on some day
+        db.add_watch(item('600000000001', end=eight_pm + 3 * 3600), 'test', eight_pm - 3600, max_bid=40)
+        db.add_watch(item('600000000002', end=eight_pm + 17 * 3600), 'test', eight_pm - 3600)  # beyond 16 h
+        db.add_watch(item('600000000003', end=0) | {'auction': False}, 'test', eight_pm - 3600)  # Buy It Now
+        d = lambda t: bot.digest(t, send=self.send)
+        d(eight_pm - 60)                                   # 19:59: not yet
+        self.assertEqual(self.sent, [])
+        d(eight_pm + 30)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn('next 16 hours (1)', self.sent[0][0])
+        self.assertIn('600000000001', self.sent[0][0])
+        self.assertIn('23:00', self.sent[0][0])
+        self.assertIn('max 40.00 USD ⚠️', self.sent[0][0])
+        d(eight_pm + 90)
+        self.assertEqual(len(self.sent), 1, 'once per day')
+        d(eight_pm + 86400 + 30)                           # next day, nothing left in the window
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn('No auctions', self.sent[1][0])
+
     def test_calendar_query(self):
         T = END - 3 * 86400
         db.add_watch(item('500000000001', end=END), 'test', T)                    # live auction in range
