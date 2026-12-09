@@ -3,6 +3,12 @@
 Paste an eBay auction link; get Telegram reminders 60 and 15 minutes before it ends, repeated every 3 minutes
 until someone taps **✅ Got it**. Fully hosted: no PC needs to stay on.
 
+**Tasks (Trello-style):** the app's **Tasks → Board** page has one board per project/goal, each with its own lists
+(To do · Doing · Done to start; rename, add, reorder by dragging a list header, tick which lists count as done).
+Drag cards between lists (on a phone, press and hold first), click a card to edit title, notes, PIC, due date or move it.
+**All projects** shows progress, deadlines and every open task by urgency; filter anything by PIC. PICs come from
+**Tasks → People**. Code: `tasks.py` (data), `ui/board.py` (drag-and-drop component), `ui/tasks_page.py`.
+
 **Daily digest:** every day at 8pm MYT the bot posts the auctions ending in the next 16 hours.
 
 **Max bid:** put an amount after an auction link, e.g. `https://ebay.us/m/abc, max 150 MYR` (also `150 myr`, `RM150`,

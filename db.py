@@ -25,7 +25,15 @@ CREATE TABLE IF NOT EXISTS alerts(
   UNIQUE(watch_id, offset_min));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS outbox(id {pk}, text TEXT NOT NULL, created_at BIGINT NOT NULL,
-  sent_at BIGINT, error TEXT)
+  sent_at BIGINT, error TEXT);
+CREATE TABLE IF NOT EXISTS people(id {pk}, name TEXT NOT NULL, tg_user TEXT, active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS projects(id {pk}, name TEXT NOT NULL, color TEXT, deadline_ts BIGINT, pic_id BIGINT,
+  notes TEXT, archived INTEGER NOT NULL DEFAULT 0, position DOUBLE PRECISION NOT NULL DEFAULT 0, created_at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS lists(id {pk}, project_id BIGINT NOT NULL, name TEXT NOT NULL,
+  position DOUBLE PRECISION NOT NULL DEFAULT 0, is_done INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS tasks(id {pk}, project_id BIGINT NOT NULL, list_id BIGINT NOT NULL, title TEXT NOT NULL,
+  notes TEXT, pic_id BIGINT, due_ts BIGINT, position DOUBLE PRECISION NOT NULL DEFAULT 0, created_at BIGINT NOT NULL,
+  done_at BIGINT, created_by TEXT)
 """
 
 
@@ -68,7 +76,7 @@ def init():
             if col not in cols:
                 run(f'ALTER TABLE watches ADD COLUMN {col} {ddl}')
         if DATABASE_URL:  # RLS with no policies: Supabase's public REST API can't touch these; our direct login still can
-            for t in ('watches', 'alerts', 'settings', 'outbox'):
+            for t in ('watches', 'alerts', 'settings', 'outbox', 'people', 'projects', 'lists', 'tasks'):
                 run(f'ALTER TABLE {t} ENABLE ROW LEVEL SECURITY')
 
 

@@ -4,7 +4,7 @@ from unittest import mock
 
 os.environ['TRACKER_DB'] = os.path.join(tempfile.mkdtemp(), 'test.db')
 os.environ['DATABASE_URL'] = ''  # never touch Supabase from tests, even if .env has it
-import db, ebay, bot
+import db, ebay, bot, tasks
 
 END = 1_800_000_000  # fake auction end
 MIN = 60
@@ -480,6 +480,67 @@ class StateMachine(unittest.TestCase):
         self.assertEqual(len(edit), 1)
         self.assertIn('Acknowledged by Sam', edit[0]['text'])
         self.assertNotIn('reply_markup', edit[0])
+
+
+class TaskBoard(unittest.TestCase):
+    def setUp(self):
+        db.init()
+        with db.tx() as run:
+            for t in ('tasks', 'lists', 'projects', 'people'):
+                run(f'DELETE FROM {t}')
+        self.pid = tasks.create_project('Shop launch')
+        self.todo, self.doing, self.done = [l['id'] for l in tasks.lists(self.pid)]
+
+    def order(self, lid):
+        return [t['title'] for t in tasks.project_tasks(self.pid) if t['list_id'] == lid]
+
+    def test_new_project_has_default_lists(self):
+        self.assertEqual([(l['name'], l['is_done']) for l in tasks.lists(self.pid)], [('To do', 0), ('Doing', 0), ('Done', 1)])
+
+    def test_move_between_neighbours_and_done_flag(self):
+        a, b, c = (tasks.add_task(self.pid, self.todo, t) for t in 'ABC')
+        tasks.move_task(c, self.todo, before_id=a, after_id=b)          # drag C between A and B
+        self.assertEqual(self.order(self.todo), ['A', 'C', 'B'])
+        tasks.move_task(a, self.todo, before_id=b)                      # to the bottom
+        self.assertEqual(self.order(self.todo), ['C', 'B', 'A'])
+        tasks.move_task(b, self.done, now=100)                          # into an empty done list
+        self.assertEqual(tasks.task(b)['done_at'], 100)
+        tasks.move_task(b, self.doing, now=200)                         # out again: not done
+        self.assertIsNone(tasks.task(b)['done_at'])
+        tasks.complete_task(c, now=300)
+        self.assertEqual((tasks.task(c)['list_id'], tasks.task(c)['done_at']), (self.done, 300))
+
+    def test_filtered_move_keeps_hidden_cards_in_place(self):
+        a, b, c = (tasks.add_task(self.pid, self.todo, t) for t in 'ABC')
+        tasks.move_task(c, self.todo, after_id=a)                       # board filtered to A and C: C dropped above A
+        self.assertEqual(self.order(self.todo), ['C', 'A', 'B'])
+
+    def test_save_lists_moves_orphans_and_retags_done(self):
+        t = tasks.add_task(self.pid, self.doing, 'X')
+        err = tasks.save_lists(self.pid, [{'id': self.done, 'name': 'Shipped', 'is_done': True},
+                                          {'id': self.todo, 'name': 'Backlog', 'is_done': False}])
+        self.assertIsNone(err)
+        self.assertEqual([l['name'] for l in tasks.lists(self.pid)], ['Shipped', 'Backlog'])
+        self.assertEqual(tasks.task(t)['list_id'], self.done, 'task of the deleted list moves to the first list')
+        self.assertIsNotNone(tasks.task(t)['done_at'], 'and the first list is a done list now')
+        self.assertIn('at least one', tasks.save_lists(self.pid, [{'id': None, 'name': ' '}]))
+
+    def test_move_to_other_project_and_stats(self):
+        other = tasks.create_project('Other')
+        t = tasks.add_task(self.pid, self.todo, 'Y', due_ts=50)
+        tasks.add_task(self.pid, self.done, 'Z', due_ts=50)
+        self.assertEqual(tasks.stats(now=100)[self.pid], {'total': 2, 'done': 1, 'overdue': 1, 'next_due': None})
+        tasks.update_task(t, project_id=other)
+        self.assertEqual(tasks.task(t)['list_id'], tasks.lists(other)[0]['id'])
+        self.assertEqual([r['title'] for r in tasks.open_tasks()], ['Y'])
+
+    def test_people_deactivate_not_delete(self):
+        tasks.save_people([{'id': None, 'name': 'Sam', 'tg_user': '@samx'}, {'id': None, 'name': 'Ana'}])
+        sam = next(p for p in tasks.people() if p['name'] == 'Sam')
+        self.assertEqual(sam['tg_user'], 'samx')
+        tasks.save_people([{'id': sam['id'], 'name': 'Sam', 'tg_user': 'samx'}])
+        self.assertEqual([p['name'] for p in tasks.people()], ['Sam'])
+        self.assertEqual(len(tasks.people(include_inactive=True)), 2)
 
 
 if __name__ == '__main__':

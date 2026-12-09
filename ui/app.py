@@ -6,11 +6,12 @@ import streamlit as st
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-import db, ebay
+sys.path.insert(0, HERE)
+import db, ebay, tasks, board, tasks_page
 
 # Streamlit Cloud pulls new code and reruns this script without restarting, so db.py / ebay.py would stay the
 # old version in memory (e.g. "module 'db' has no attribute ..."). Reload them whenever their file changed.
-for _m in (ebay, db):
+for _m in (ebay, db, tasks, board, tasks_page):  # dependencies first
     _mt = os.path.getmtime(_m.__file__)
     if getattr(_m, '_loaded_mtime', None) != _mt:
         importlib.reload(_m)
@@ -364,6 +365,8 @@ def page_calendar():
 pages = {
     'Auctions': [st.Page(page_watchlist, title='Watchlist', url_path='watchlist', icon=':material/gavel:', default=True),
                  st.Page(page_calendar, title='Calendar', url_path='calendar', icon=':material/calendar_month:')],
+    'Tasks': [st.Page(tasks_page.page_tasks, title='Board', url_path='tasks', icon=':material/view_kanban:'),
+              st.Page(tasks_page.page_people, title='People', url_path='people', icon=':material/group:')],
     'Tools': [st.Page(page_alerts, title='Alerts', url_path='alerts', icon=':material/notifications:'),
               st.Page(settings_section, title='Settings', url_path='settings', icon=':material/settings:')],
 }
