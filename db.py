@@ -1,4 +1,4 @@
-"""Shared DB layer for the Streamlit UI, the Vercel functions and the tests.
+"""Shared DB layer for the web app API, the Vercel functions and the tests.
 Postgres (Supabase) when DATABASE_URL is set, otherwise a local SQLite file (tests / offline dev).
 SQL is written once with ? placeholders and translated for Postgres."""
 import os, sqlite3, time

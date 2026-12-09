@@ -1,5 +1,5 @@
 """Task board data (Trello-style): projects, each with its own ordered lists (columns), holding ordered tasks.
-A task is "done" when it sits in a list marked is_done. Shared by the Streamlit Tasks page and (later) the bot."""
+A task is "done" when it sits in a list marked is_done. Used by the web app (webapi.py) and (later) the bot."""
 import time
 import db
 
@@ -100,6 +100,37 @@ def add_list(pid, name):
     with db.tx() as run:
         pos = run('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM lists WHERE project_id=?', (pid,))[0]['p']
         return run('INSERT INTO lists(project_id, name, position) VALUES(?, ?, ?) RETURNING id', (pid, name.strip(), pos))[0]['id']
+
+
+def update_list(lid, name=None, is_done=None):
+    with db.tx() as run:
+        r = run('UPDATE lists SET name=COALESCE(?, name), is_done=COALESCE(?, is_done) WHERE id=? RETURNING project_id',
+                (name.strip() if name else None, None if is_done is None else int(bool(is_done)), lid))
+        if r:
+            _sync_done(run, r[0]['project_id'])
+
+
+def delete_list(lid):
+    """Cards move to the project's first other list. Refuses to delete the last list."""
+    with db.tx() as run:
+        l = run('SELECT project_id FROM lists WHERE id=?', (lid,))
+        if not l:
+            return
+        rest = run('SELECT id FROM lists WHERE project_id=? AND id<>? ORDER BY position, id', (l[0]['project_id'], lid))
+        if not rest:
+            return 'A project needs at least one list.'
+        run('UPDATE tasks SET list_id=? WHERE list_id=?', (rest[0]['id'], lid))
+        run('DELETE FROM lists WHERE id=?', (lid,))
+        _sync_done(run, l[0]['project_id'])
+
+
+def snapshot():
+    """Everything the web board needs, in one transaction (one DB round trip set)."""
+    with db.tx() as run:
+        return {'people': run('SELECT * FROM people ORDER BY name'),
+                'projects': run('SELECT * FROM projects ORDER BY position, id'),
+                'lists': run('SELECT * FROM lists ORDER BY position, id'),
+                'tasks': run('SELECT * FROM tasks ORDER BY position, id')}
 
 
 def reorder_lists(pid, ids):

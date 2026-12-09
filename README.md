@@ -3,11 +3,15 @@
 Paste an eBay auction link; get Telegram reminders 60 and 15 minutes before it ends, repeated every 3 minutes
 until someone taps **✅ Got it**. Fully hosted: no PC needs to stay on.
 
-**Tasks (Trello-style):** the app's **Tasks → Board** page has one board per project/goal, each with its own lists
+**Web app** (`public/`, served by Vercel at the project URL, one password): Watchlist, Calendar, Tasks, Alerts,
+Settings. Every click updates the screen at once and saves in the background (`api/app.py` → `webapi.py`); it
+refreshes every 20 s to show others' changes. On a phone, *Add to Home Screen* makes it an app icon.
+
+**Tasks (Trello-style):** the **Tasks** page has one board per project/goal, each with its own lists
 (To do · Doing · Done to start; rename, add, reorder by dragging a list header, tick which lists count as done).
 Drag cards between lists (on a phone, press and hold first), click a card to edit title, notes, PIC, due date or move it.
 **All projects** shows progress, deadlines and every open task by urgency; filter anything by PIC. PICs come from
-**Tasks → People**. Code: `tasks.py` (data), `ui/board.py` (drag-and-drop component), `ui/tasks_page.py`.
+**People** (button on the Tasks page). Code: `tasks.py` (data), `public/app.js` (UI, SortableJS for dragging).
 
 **Daily digest:** every day at 8pm MYT the bot posts the auctions ending in the next 16 hours.
 
@@ -19,7 +23,7 @@ new amount to change it.
 
 | Piece | Where it runs | What it does |
 |---|---|---|
-| `ui/app.py` | Streamlit Community Cloud | Preview/add auctions, watchlist, reminder status, settings. Never sends Telegram messages. |
+| `public/` + `api/app.py` | Vercel | The web app: watchlist, calendar, tasks, reminder status, settings. Never sends Telegram messages. |
 | `api/telegram.py` | Vercel (webhook) | Telegram calls it instantly on every message / button tap: links, `/list`, `/ack`, ✅. |
 | `api/tick.py` | Vercel, called every minute by cron-job.org | Sends due reminders and repeats, expires ended auctions, sends test messages. |
 | `db.py` | Supabase Postgres | Shared state. Falls back to a local SQLite file when `DATABASE_URL` is unset (tests). |
@@ -31,16 +35,16 @@ rather than late. States: `pending → sent → (resent…) → acked`, or `pend
 
 ## Secrets
 
-All live in `.env` locally (never committed) and are copied into each service's settings:
+All live in `.env` locally (never committed) and are copied into Vercel → Settings → Environment Variables:
 
-| Name | Vercel | Streamlit | What |
-|---|---|---|---|
-| `DATABASE_URL` | ✓ | ✓ | Supabase → **Connect** → **Transaction pooler** URI (port 6543), password filled in |
-| `EBAY_APP_ID`, `EBAY_CERT_ID` | ✓ | ✓ | eBay developer keys |
-| `TELEGRAM_BOT_TOKEN` | ✓ | | From @BotFather |
-| `TELEGRAM_WEBHOOK_SECRET` | ✓ | | Random; Telegram sends it with every webhook call |
-| `CRON_SECRET` | ✓ | | Random; cron-job.org sends it as `Authorization: Bearer …` |
-| `APP_PASSWORD` | | ✓ | Password for the Streamlit page (unset = no password) |
+| Name | What |
+|---|---|
+| `DATABASE_URL` | Supabase → **Connect** → **Transaction pooler** URI (port 6543), password filled in |
+| `EBAY_APP_ID`, `EBAY_CERT_ID` | eBay developer keys |
+| `TELEGRAM_BOT_TOKEN` | From @BotFather |
+| `TELEGRAM_WEBHOOK_SECRET` | Random; Telegram sends it with every webhook call |
+| `CRON_SECRET` | Random; cron-job.org sends it as `Authorization: Bearer …` |
+| `APP_PASSWORD` | Web app password (unset = nobody can log in). Changing it logs everyone out. |
 
 ## Deploy (one time)
 
@@ -49,29 +53,21 @@ All live in `.env` locally (never committed) and are copied into each service's 
    above under *Environment Variables*, deploy. Note the URL, e.g. `https://ebay-auction-tracker.vercel.app`.
 3. **Create tables + connect Telegram** (locally, with `.env` filled in):
    ```powershell
-   pip install -r ui/requirements.txt
+   pip install -r requirements.txt
    python setup_webhook.py https://<your-project>.vercel.app
    ```
 4. **cron-job.org**: new cron job, URL `https://<your-project>.vercel.app/api/tick`, every 1 minute,
    *Advanced → Headers*: `Authorization` = `Bearer <CRON_SECRET>`. Turn on failure notifications.
-5. **Streamlit Community Cloud**: *Create app →* this repo, branch `main`, main file `ui/app.py`.
-   *Advanced settings → Secrets* (TOML):
-   ```toml
-   DATABASE_URL = "postgresql://..."
-   EBAY_APP_ID = "..."
-   EBAY_CERT_ID = "..."
-   APP_PASSWORD = "..."
-   ```
-6. **Telegram group**: in @BotFather `/setprivacy` → your bot → **Disable** (so it sees pasted links), add the bot to
-   the group, send `/start` there, and paste the chat ID it replies with into the Streamlit **Alerts → Settings**.
+5. **Telegram group**: in @BotFather `/setprivacy` → your bot → **Disable** (so it sees pasted links), add the bot to
+   the group, send `/start` there, and paste the chat ID it replies with into the web app's **Settings**.
    Press **Send test message**.
 
-Pushing to `main` redeploys Vercel and Streamlit automatically.
+Pushing to `main` redeploys Vercel automatically.
 
 ## Local use
 
 ```powershell
-streamlit run ui/app.py
+python local_server.py   # web app on http://localhost:8622, using .env
 ```
 
 ```powershell

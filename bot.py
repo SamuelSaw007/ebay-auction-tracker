@@ -35,7 +35,7 @@ def send(text, alert_id=None, chat=None, buttons=None):
     Returns the message id."""
     chat = chat or chat_id()
     if not chat:
-        raise RuntimeError('No Telegram chat ID configured (set it in the Streamlit Alerts tab)')
+        raise RuntimeError('No Telegram chat ID configured (set it in the web app Settings page)')
     p = dict(chat_id=chat, text=text, parse_mode='HTML', disable_web_page_preview=True)
     if alert_id:
         buttons = [[('✅ Got it', f'ack:{alert_id}')]]
@@ -92,6 +92,15 @@ def parse_max(text):
     if not m:
         return None
     return float(m['num'].replace(',', '') + (m['dec'] or '')), cur_code(m['post']) or cur_code(m['pre'])
+
+
+def to_listing_currency(amount, cur, price):
+    """A max bid typed in `cur` (None = the listing's own) -> (max in the listing's currency, typed label or None).
+    shortcut: converted once, at today's rate; set it again to refresh. Raises ValueError (unknown currency etc.)."""
+    listing_cur = ebay.currency(price)
+    if cur and listing_cur and cur != listing_cur:
+        return round(ebay.convert(amount, cur, listing_cur), 2), f'{amount:,.2f} {cur}'
+    return amount, None
 
 
 def apply_max(w, now, send=send):
@@ -289,15 +298,10 @@ def add_from_text(text, who, now):
         if cur == '$':  # bare $: USD, SGD and AUD are all "$", so don't guess
             return (f'Which dollar? Add a currency code, e.g. <code>link max {amount:g} USD</code>'
                     f' (or SGD, AUD). Nothing was added.')
-        listing_cur = ebay.currency(it['price'])
-        if cur and listing_cur and cur != listing_cur:
-            try:  # shortcut: converted once, at today's rate; re-paste the link to refresh it
-                mx = round(ebay.convert(amount, cur, listing_cur), 2)
-            except ValueError as e:
-                return f'Not added: {html.escape(str(e))}'
-            typed = f'{amount:,.2f} {cur}'
-        else:
-            mx = amount
+        try:
+            mx, typed = to_listing_currency(amount, cur, it['price'])
+        except ValueError as e:
+            return f'Not added: {html.escape(str(e))}'
     label = lambda: max_label({'max_bid': mx, 'price': it['price'], 'max_input': typed})
     p = ebay.price_value(it['price'])
     if mx and p is not None and p >= mx * OVER:
@@ -403,7 +407,7 @@ def handle(u, now):
         return send(f'Hi! Paste an eBay link (auction or Buy It Now) to watch it. Put an amount after an auction link'
                     f' (e.g. <code>link, max 150 MYR</code>; no currency = the listing\'s) to set your max bid.\n/list — active watches\n'
                     f'/remove — remove a watch (or /remove &lt;link&gt;)\n/ack — acknowledge all alerts\n\n'
-                    f'This chat ID is <code>{chat}</code> — put it in the Streamlit Alerts settings.', chat=chat)
+                    f'This chat ID is <code>{chat}</code> — put it in the web app Settings page.', chat=chat)
     if allowed and chat != allowed:
         return  # shortcut: only the configured chat may use the bot; no other auth
     who = name(msg.get('from', {}))

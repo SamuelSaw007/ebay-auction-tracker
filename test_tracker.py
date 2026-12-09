@@ -1,10 +1,10 @@
 """python -m unittest -v test_tracker   (no network, temp DB, fake clock)"""
-import os, tempfile, unittest
+import os, tempfile, time, unittest
 from unittest import mock
 
 os.environ['TRACKER_DB'] = os.path.join(tempfile.mkdtemp(), 'test.db')
 os.environ['DATABASE_URL'] = ''  # never touch Supabase from tests, even if .env has it
-import db, ebay, bot, tasks
+import db, ebay, bot, tasks, webapi
 
 END = 1_800_000_000  # fake auction end
 MIN = 60
@@ -541,6 +541,71 @@ class TaskBoard(unittest.TestCase):
         tasks.save_people([{'id': sam['id'], 'name': 'Sam', 'tg_user': 'samx'}])
         self.assertEqual([p['name'] for p in tasks.people()], ['Sam'])
         self.assertEqual(len(tasks.people(include_inactive=True)), 2)
+
+    def test_list_update_and_delete(self):
+        t = tasks.add_task(self.pid, self.doing, 'X')
+        tasks.update_list(self.doing, is_done=True)
+        self.assertIsNotNone(tasks.task(t)['done_at'])
+        tasks.update_list(self.doing, name='Review', is_done=False)
+        self.assertEqual((tasks.lists(self.pid)[1]['name'], tasks.task(t)['done_at']), ('Review', None))
+        self.assertIsNone(tasks.delete_list(self.doing))
+        self.assertEqual(tasks.task(t)['list_id'], self.todo, 'cards move to the first other list')
+        tasks.delete_list(self.done)
+        self.assertIn('at least one', tasks.delete_list(self.todo))
+
+
+class TasksApi(unittest.TestCase):
+    def setUp(self):
+        TaskBoard.setUp(self)
+        os.environ.update(APP_PASSWORD='pw', CRON_SECRET='cs')
+        self.tok = webapi.dispatch({'op': 'login', 'password': 'pw'})[1]['token']
+
+    def call(self, op, **args):
+        return webapi.dispatch({'op': op, 'args': args, 'token': self.tok})
+
+    def test_login_and_token(self):
+        with mock.patch.object(webapi.time, 'sleep'):
+            self.assertEqual(webapi.dispatch({'op': 'login', 'password': 'nope'})[0], 401)
+        self.assertEqual(webapi.dispatch({'op': 'load', 'token': 'x.y'})[0], 401)
+        self.assertEqual(webapi.dispatch({'op': 'load', 'token': self.tok}, now=time.time() + 31 * 86400)[0], 401,
+                         'tokens expire after 30 days')
+        os.environ['APP_PASSWORD'] = 'changed'
+        self.assertEqual(self.call('load')[0], 401, 'changing the password logs everyone out')
+
+    def test_ops_return_fresh_state(self):
+        code, out = self.call('add_task', project_id=self.pid, list_id=self.todo, title='  Call DHL ')
+        self.assertEqual(code, 200)
+        self.assertEqual([t['title'] for t in out['state']['tasks'] if t['id'] == out['id']], ['Call DHL'])
+        code, out = self.call('update_task', id=out['id'], pic_id=None, due_ts='', notes='')
+        self.assertEqual(code, 200)
+        self.assertEqual(self.call('update_task', id=1, title='  ')[0], 400)
+        self.assertEqual(self.call('bogus')[0], 400)
+        self.assertEqual(self.call('move_task')[0], 400, 'missing args are a 400, not a crash')
+        self.assertEqual(self.call('delete_list', id=self.todo)[0], 200)
+        tasks.delete_list(self.doing)
+        self.assertEqual(self.call('delete_list', id=self.done), (400, {'error': 'A project needs at least one list.'}))
+
+
+    def test_watch_ops(self):
+        soon = int(time.time()) + 3600
+        with mock.patch.object(webapi.ebay, 'fetch', side_effect=lambda i, mp: item(i, end=soon)):
+            code, out = self.call('add_watch', item_id='111', max_amount='100', currency='USD')
+            self.assertEqual(code, 200)
+            self.assertEqual([w['max_bid'] for w in out['watch']['watches']], [100])
+            self.assertEqual(self.call('add_watch', item_id='111')[0], 400, 'already watched')
+            self.assertEqual(self.call('add_watch', item_id='222', max_amount='30', currency='USD')[0], 400,
+                             'bid 50 is already >20% over a 30 max')
+        wid = out['id']
+        with mock.patch.object(webapi.bot.ebay, 'convert', return_value=40.0):
+            self.assertEqual(self.call('set_max', id=wid, max_amount='160', currency='MYR')[0], 200)
+        w = db.watch(wid)
+        self.assertEqual((w['max_bid'], w['max_input']), (40.0, '160.00 MYR'))
+        self.assertEqual(self.call('calendar', start=soon - 10, end=soon + 10)[1]['rows'][0]['id'], wid)
+        self.assertEqual(self.call('save_settings', offsets='60,15', ack_offsets='5', repeat_min=3)[0], 400)
+        self.assertEqual(self.call('save_settings', offsets='60,15', ack_offsets='15', repeat_min=3, chat_id='-1')[0], 200)
+        self.assertEqual(db.setting('offsets'), '60,15')
+        code, out = self.call('remove_watch', id=wid)
+        self.assertEqual((code, out['watch']['watches']), (200, []))
 
 
 if __name__ == '__main__':
