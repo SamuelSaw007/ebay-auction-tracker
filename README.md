@@ -53,7 +53,7 @@ All live in `.env` locally (never committed) and are copied into Vercel → Sett
 
 1. **Supabase**: new project (pick the Singapore region). Copy the Transaction pooler URI into `DATABASE_URL` in `.env`.
 2. **Vercel**: *Add New → Project →* import this GitHub repo, framework preset **Other**, add the Vercel secrets
-   above under *Environment Variables*, deploy. Note the URL, e.g. `https://ebay-auction-tracker.vercel.app`.
+   above under *Environment Variables*, deploy. Note the URL, e.g. `https://shapeswatches.vercel.app`.
 3. **Create tables + connect Telegram** (locally, with `.env` filled in):
    ```powershell
    pip install -r requirements.txt
