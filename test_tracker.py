@@ -4,7 +4,7 @@ from unittest import mock
 
 os.environ['TRACKER_DB'] = os.path.join(tempfile.mkdtemp(), 'test.db')
 os.environ['DATABASE_URL'] = ''  # never touch Supabase from tests, even if .env has it
-import db, ebay, bot, tasks, webapi
+import db, ebay, bot, tasks, trello, webapi
 
 END = 1_800_000_000  # fake auction end
 MIN = 60
@@ -623,6 +623,57 @@ class TasksApi(unittest.TestCase):
         self.assertEqual(db.setting('offsets'), '60,15')
         code, out = self.call('remove_watch', id=wid)
         self.assertEqual((code, out['watch']['watches']), (200, []))
+
+
+
+class TrelloReminders(unittest.TestCase):
+    DUE = 1_800_000_000
+
+    def card(self, cid='c1', due=None, **kw):
+        return {'id': cid, 'name': 'Ship <order>', 'shortUrl': 'https://trello.com/c/x', 'board': 'Ops',
+                'due_ts': due or self.DUE, 'members': [{'username': 'SamS', 'fullName': 'Sam Saw'}], **kw}
+
+    def kinds(self, now, sent=(), cards=None):
+        return [m[2] for m in trello.due_messages(cards or [self.card()], [1440, 60], now, set(sent), {'sams': 'sam_tg'})]
+
+    def test_timing(self):
+        D = self.DUE
+        self.assertEqual(self.kinds(D - 2 * 86400), [], 'too early')
+        self.assertEqual(self.kinds(D - 1440 * 60), ['1440m'])
+        self.assertEqual(self.kinds(D - 1440 * 60 + 5, sent={('c1', D, '1440m')}), [], 'once only')
+        self.assertEqual(self.kinds(D - 3600, sent={('c1', D, '1440m')}), ['60m'], 'then the 1 h one')
+        self.assertEqual(self.kinds(D - 1800), ['60m'], 'card added late: only the nearest reminder')
+        self.assertEqual(self.kinds(D + 60), ['due'])
+        self.assertEqual(self.kinds(D + 7 * 3600), [], 'long-overdue cards stay quiet')
+        self.assertEqual(self.kinds(D - 3600, sent={('c1', D - 999, '60m')}), ['60m'], 'a new due date re-arms')
+
+    def test_text_and_mentions(self):
+        text = trello.due_messages([self.card()], [60], self.DUE - 3600, set(), {'sams': 'sam_tg'})[0][3]
+        self.assertIn('due in 1 hour', text)
+        self.assertIn('Ship &lt;order&gt;', text)
+        self.assertIn('PIC: @sam_tg', text)
+        self.assertEqual(trello.mentions_map('SamS = @sam_tg, bad, ravi=ravi_k'), {'sams': 'sam_tg', 'ravi': 'ravi_k'})
+        self.assertEqual(trello.due_ts('2027-01-15T08:00:00.000Z'), 1_800_000_000)
+
+    def test_check_end_to_end(self):
+        db.init()
+        db.q('DELETE FROM trello_sent')
+        cards = [{'id': 'c1', 'name': 'Pay rent', 'due': '2027-01-15T08:00:00.000Z', 'dueComplete': False,
+                  'shortUrl': 'u', 'idList': 'L1', 'members': []},
+                 {'id': 'c2', 'name': 'Finished', 'due': '2027-01-15T08:00:00.000Z', 'dueComplete': False,
+                  'shortUrl': 'u', 'idList': 'DONE', 'members': []}]
+        fake = {'/members/me/boards': [{'id': 'B1', 'name': 'Ops'}, {'id': 'B2', 'name': 'Other'}],
+                '/boards/B1/lists': [{'id': 'L1', 'name': 'To do'}, {'id': 'DONE', 'name': 'Done ✅'}],
+                '/boards/B1/cards': cards}
+        sent = []
+        due = trello.due_ts(cards[0]['due'])
+        with mock.patch.dict(os.environ, TRELLO_KEY='k', TRELLO_TOKEN='t'),                 mock.patch.object(trello, 'get', side_effect=lambda path, **p: fake[path]):
+            db.set_setting('trello_boards', 'ops')
+            trello.check(due - 3600, sent.append)
+            trello.check(due - 3500, sent.append)
+        self.assertEqual(len(sent), 1, 'one reminder; the card in the Done list and the other board are skipped')
+        self.assertIn('Pay rent', sent[0])
+        self.assertTrue(db.setting('trello_status').startswith('ok · 1 board'))
 
 
 if __name__ == '__main__':

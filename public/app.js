@@ -658,11 +658,13 @@ async function loadEbay(sec) {
 }
 
 async function wcall(op, args, apply) {  // eBay ops: apply now, then take the server's fresh watchlist
-  apply?.(); render();
+  if (apply) { apply(); render(); }
   pending++; setSaving();
-  try { W = (await api(op, args)).watch; failed = false; return true; }
+  let ok = false;
+  try { W = (await api(op, args)).watch; failed = false; return ok = true; }
   catch (e) { toast(e.message, true); await loadEbay('watch').catch(() => {}); return false; }
-  finally { pending--; setSaving(); if (route().sec === 'watch' || route().sec === 'settings') render(); }
+  // a rejected Settings save keeps the form as typed so it can be corrected
+  finally { pending--; setSaving(); if (route().sec === 'watch' || (route().sec === 'settings' && ok)) render(); }
 }
 
 function ebayHtml(sec) {
@@ -761,7 +763,16 @@ function settingsHtml() {
     <div class="row stack"><label class="field"><span>Repeat unacknowledged reminders every (minutes)</span><input class="input" name="repeat_min" type="number" min="1" max="120" value="${esc(s.repeat_min)}"></label>
     <label class="field"><span>Telegram chat ID (send /start to the bot to see it)</span><input class="input" name="chat_id" value="${esc(s.chat_id)}"></label></div>
     <div class="mfoot"><button class="btn primary" type="submit">Save</button><button class="btn" id="testmsg" type="button">Send test message</button></div></form>
-    ${health}${last ? `<p class="small">Last test message: ${last}</p>` : ''}`;
+    ${health}${last ? `<p class="small">Last test message: ${last}</p>` : ''}
+    <h2>Trello reminders</h2>
+    ${W.trello_ready ? `<p class="small ${/^error/.test(s.trello_status) ? 'red' : ''}">Status: ${esc(s.trello_status || 'waiting for the first check (within a minute)')}</p>`
+      : '<p class="red">Not connected: add TRELLO_KEY and TRELLO_TOKEN in Vercel → Settings → Environment Variables, then redeploy.</p>'}
+    <form class="settings" id="trello">
+      <label class="field"><span>Boards to watch (names, comma-separated; empty = all your open boards)</span><input class="input" name="trello_boards" value="${esc(s.trello_boards)}" placeholder="e.g. Shop launch, Sourcing"></label>
+      <label class="field"><span>Remind this many minutes before the due time (1440 = 1 day, 60 = 1 hour). A "due now" message is also sent.</span><input class="input" name="trello_offsets" value="${esc(s.trello_offsets)}"></label>
+      <label class="field"><span>@mention card members: Trello username = Telegram username, one per line</span><textarea class="input" name="trello_mentions" rows="3" placeholder="samsaw = sam_tg">${esc(s.trello_mentions)}</textarea></label>
+      <p class="small">Skipped: cards without a due date, cards ticked complete, and cards in a list whose name contains "done".</p>
+      <div class="mfoot"><button class="btn primary" type="submit">Save Trello settings</button></div></form>`;
 }
 
 function mountEbay(sec) {
@@ -804,6 +815,11 @@ function mountEbay(sec) {
       e.preventDefault();
       const args = Object.fromEntries(new FormData(f));
       if (await wcall('save_settings', args)) toast('Saved. Reminders whose time already passed are marked expired.');
+    };
+    const tf = $('#trello');
+    tf.onsubmit = async e => {
+      e.preventDefault();
+      if (await wcall('save_trello', Object.fromEntries(new FormData(tf)))) toast('Trello settings saved.');
     };
     $('#testmsg').onclick = async () => { if (await wcall('test_message', {})) toast('Queued: it goes out on the next cron tick (within about a minute).'); };
   }

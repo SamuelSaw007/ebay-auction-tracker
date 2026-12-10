@@ -9,7 +9,8 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env'))
 DATABASE_URL = os.environ.get('DATABASE_URL', '')
 PATH = os.environ.get('TRACKER_DB', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tracker.db'))
-DEFAULTS = {'offsets': '60,15,1', 'ack_offsets': '15', 'repeat_min': '3', 'chat_id': '', 'last_tick': '', 'digest_day': ''}
+DEFAULTS = {'offsets': '60,15,1', 'ack_offsets': '15', 'repeat_min': '3', 'chat_id': '', 'last_tick': '', 'digest_day': '',
+            'trello_boards': '', 'trello_offsets': '1440,60', 'trello_mentions': '', 'trello_status': ''}
 KL = timezone(timedelta(hours=8), 'MYT')  # Asia/Kuala_Lumpur has no DST; avoids needing tzdata
 
 SCHEMA = """
@@ -34,6 +35,8 @@ CREATE TABLE IF NOT EXISTS lists(id {pk}, project_id BIGINT NOT NULL, name TEXT 
 CREATE TABLE IF NOT EXISTS tasks(id {pk}, project_id BIGINT NOT NULL, list_id BIGINT NOT NULL, title TEXT NOT NULL,
   notes TEXT, pic_id BIGINT, due_ts BIGINT, position DOUBLE PRECISION NOT NULL DEFAULT 0, created_at BIGINT NOT NULL,
   done_at BIGINT, created_by TEXT);
+CREATE TABLE IF NOT EXISTS trello_sent(card_id TEXT NOT NULL, due_ts BIGINT NOT NULL, kind TEXT NOT NULL,
+  sent_at BIGINT, PRIMARY KEY(card_id, due_ts, kind));
 CREATE TABLE IF NOT EXISTS notes(id {pk}, author TEXT, text TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL)
 """
@@ -86,7 +89,7 @@ def init():
         import tasks  # here, not at the top: tasks imports db
         tasks.two_lists(run)
         if DATABASE_URL:  # RLS with no policies: Supabase's public REST API can't touch these; our direct login still can
-            for t in ('watches', 'alerts', 'settings', 'outbox', 'people', 'projects', 'lists', 'tasks', 'notes'):
+            for t in ('watches', 'alerts', 'settings', 'outbox', 'people', 'projects', 'lists', 'tasks', 'notes', 'trello_sent'):
                 run(f'ALTER TABLE {t} ENABLE ROW LEVEL SECURITY')
 
 

@@ -1,7 +1,7 @@
 """JSON API behind the Shapes web app (api/app.py on Vercel): password login -> signed token, then one op per
 request. Task ops return the fresh task snapshot, eBay ops the fresh watchlist snapshot, so the browser reconciles."""
 import hashlib, hmac, os, time
-import bot, db, ebay, tasks
+import bot, db, ebay, tasks, trello
 
 TOKEN_DAYS = 30
 
@@ -71,7 +71,9 @@ def _project_fields(a):
 def watch_snapshot():
     lt = db.setting('last_tick')
     return {'watches': db.active_watches(), 'ended': db.ended_watches(40), 'outbox': db.last_outbox(),
-            'settings': {k: db.setting(k) for k in ('offsets', 'ack_offsets', 'repeat_min', 'chat_id')},
+            'settings': {k: db.setting(k) for k in ('offsets', 'ack_offsets', 'repeat_min', 'chat_id', 'trello_boards',
+                                                    'trello_offsets', 'trello_mentions', 'trello_status')},
+            'trello_ready': trello.enabled(),
             'last_tick': int(lt) if lt else None, 'now': int(time.time())}
 
 
@@ -137,7 +139,18 @@ def save_settings(a):
     db.ensure_alerts()
 
 
+def save_trello(a):
+    try:
+        offs = db.parse_offsets(_s(a.get('trello_offsets'), 100) or '', allow_empty=True)
+    except ValueError:
+        return 'Reminder times must be whole minutes, e.g. 1440,60 (1 day and 1 hour before).'
+    db.set_setting('trello_boards', _s(a.get('trello_boards'), 500) or '')
+    db.set_setting('trello_offsets', ','.join(map(str, offs)))
+    db.set_setting('trello_mentions', _s(a.get('trello_mentions'), 2000) or '')
+
+
 WATCH_OPS = {
+    'save_trello': save_trello,
     'watch_load': lambda a: None,
     'preview': preview,
     'add_watch': add_watch,

@@ -4,7 +4,7 @@ calls run_tick(). `python bot.py` runs one tick locally for debugging."""
 import hmac, html, logging, os, re, time
 from datetime import datetime
 import requests
-import db, ebay
+import db, ebay, trello
 
 log = logging.getLogger('bot')
 TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '')
@@ -448,6 +448,10 @@ def run_tick(now=None):
             digest(now)
         except Exception as e:
             log.warning('daily digest failed: %s', e)
+        try:
+            trello.check(now, send)
+        except Exception as e:
+            log.warning('trello reminders failed: %s', e)
         flush_outbox()
         return 'ok'
     finally:

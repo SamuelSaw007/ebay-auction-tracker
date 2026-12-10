@@ -16,6 +16,11 @@ by PIC. PICs come from **People** (button on the Tasks page). Code: `tasks.py` (
 **Notes:** a group-chat style feed for notes and announcements. Pick who you're posting as; tick 📌 to pin an
 announcement to the top (or pin/unpin any message later). Refreshes every 20 s without touching what you're typing.
 
+**Trello reminders** (`trello.py`, run by every cron tick): Telegram messages for Trello cards with a due date,
+by default 1 day and 1 hour before plus a "due now" message; card members can be @mentioned. Skips completed cards
+and cards in a list whose name contains "done". Needs `TRELLO_KEY` + `TRELLO_TOKEN`; boards, times and mentions are
+set in the web app's **Settings**, which also shows the last check's status.
+
 **Daily digest:** every day at 8pm MYT the bot posts the auctions ending in the next 16 hours.
 
 **Max bid:** put an amount after an auction link, e.g. `https://ebay.us/m/abc, max 150 MYR` (also `150 myr`, `RM150`,
@@ -48,6 +53,7 @@ All live in `.env` locally (never committed) and are copied into Vercel → Sett
 | `TELEGRAM_WEBHOOK_SECRET` | Random; Telegram sends it with every webhook call |
 | `CRON_SECRET` | Random; cron-job.org sends it as `Authorization: Bearer …` |
 | `APP_PASSWORD` | Web app password (unset = nobody can log in). Changing it logs everyone out. |
+| `TRELLO_KEY`, `TRELLO_TOKEN` | Optional, for Trello reminders: trello.com/power-ups/admin → a Power-Up → API key, then *Token* (read access is enough) |
 
 ## Deploy (one time)
 

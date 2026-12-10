@@ -1,6 +1,6 @@
 {
   "regions": ["sin1"],
   "functions": {
-    "api/*.py": { "includeFiles": "{bot,db,ebay,tasks,webapi}.py", "maxDuration": 60 }
+    "api/*.py": { "includeFiles": "{bot,db,ebay,tasks,trello,webapi}.py", "maxDuration": 60 }
   }
 }
