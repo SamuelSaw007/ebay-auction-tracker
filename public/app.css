@@ -6,7 +6,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
-body { background: var(--bg); color: var(--text); font: 15px/1.4 'Source Sans 3', system-ui, -apple-system, 'Segoe UI', sans-serif;
+body { background: var(--bg); color: var(--text); font: 15px/1.4 'Helvetica Neue', Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased; overscroll-behavior-y: none; }
 #bg { position: fixed; inset: -40px; z-index: -2; background: url('/logo.jpeg') center / cover; filter: blur(18px) saturate(1.15); }
 #bg::after { content: ''; position: fixed; inset: 0; background: linear-gradient(160deg, rgba(20,10,15,.84) 0%, rgba(74,24,42,.62) 45%, rgba(20,10,15,.92) 100%); }
@@ -37,7 +37,7 @@ select.input option { background: #24121b; }
 .top { position: sticky; top: 0; z-index: 20; padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
   background: linear-gradient(180deg, rgba(20,10,15,.96), rgba(20,10,15,.82)); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
 .bar { display: flex; align-items: center; gap: 10px; }
-.brand { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; font-weight: 700; letter-spacing: .02em; font-size: 1.2rem; margin-right: 4px; white-space: nowrap; }
+.brand { font-weight: 700; letter-spacing: .02em; font-size: 1.2rem; margin-right: 4px; white-space: nowrap; }
 .brand small { font-weight: 600; letter-spacing: 0; color: var(--muted); margin-left: 6px; font-size: .85rem; }
 .spacer { flex: 1; }
 .saving { font-size: .8rem; color: var(--muted); white-space: nowrap; }
