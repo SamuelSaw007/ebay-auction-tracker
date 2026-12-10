@@ -75,7 +75,8 @@ def init():
                                 ('watches', 'max_state', 'INTEGER NOT NULL DEFAULT 0'),  # 1 = "over max" sent
                                 ('watches', 'max_input', 'TEXT'),  # the max as typed, if not in the listing's currency
                                 ('tasks', 'urgency', 'INTEGER NOT NULL DEFAULT 0'),  # 0 none, 1 low, 2 medium, 3 high
-                                ('tasks', 'pics', 'TEXT'), ('projects', 'pics', 'TEXT')):  # several PICs: "3,5" (was pic_id)
+                                ('tasks', 'pics', 'TEXT'), ('projects', 'pics', 'TEXT'),
+                                ('notes', 'edited_at', 'BIGINT')):  # several PICs: "3,5" (was pic_id)
             cols = {r['name'] for r in run('SELECT column_name AS name FROM information_schema.columns WHERE table_name=?',
                                            (table,))} if DATABASE_URL else {r['name'] for r in run(f'PRAGMA table_info({table})')}
             if col not in cols:

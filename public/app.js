@@ -851,9 +851,10 @@ function noteHtml(n) {
   const who = n.author || 'Someone';
   return `<div class="note ${n.pinned ? 'pinned' : ''}" data-note="${n.id}">
     <span class="av" style="background:${avatarColor(who)}">${esc(initials(who))}</span>
-    <div class="bubble"><div class="nhead"><b>${esc(who)}</b><small>${noteTime(n.created_at)}</small>${n.pinned ? '<span class="pintag">📌 Pinned</span>' : ''}
+    <div class="bubble"><div class="nhead"><b>${esc(who)}</b><small>${noteTime(n.created_at)}${n.edited_at ? ` · <span title="Edited ${noteTime(n.edited_at)}">edited</span>` : ''}</small>${n.pinned ? '<span class="pintag">📌 Pinned</span>' : ''}
       <span class="spacer"></span>
       <button class="iconbtn" data-pin="${n.id}" type="button" title="${n.pinned ? 'Unpin' : 'Pin to top'}" aria-label="${n.pinned ? 'Unpin' : 'Pin'}">📌</button>
+      <button class="iconbtn" data-editnote="${n.id}" type="button" title="Edit" aria-label="Edit note">✎</button>
       <button class="iconbtn" data-delnote="${n.id}" type="button" title="Delete" aria-label="Delete note">🗑</button></div>
       <div class="ntext">${linkify(n.text)}</div></div></div>`;
 }
@@ -895,9 +896,29 @@ function paintNotes() {
     const n = NOTES.find(x => x.id === +b.dataset.pin), v = n.pinned ? 0 : 1;
     ncall('pin_note', { id: n.id, pinned: v }, () => { n.pinned = v; });
   });
+  box.querySelectorAll('[data-editnote]').forEach(b => b.onclick = () => editNote(NOTES.find(x => x.id === +b.dataset.editnote)));
   box.querySelectorAll('[data-delnote]').forEach(b => armedConfirm(b, '✓?', () =>
     ncall('delete_note', { id: +b.dataset.delnote }, () => { NOTES = NOTES.filter(x => x.id !== +b.dataset.delnote); })));
 }
+function editNote(n) {
+  const { el, close } = modal(`<div class="mhead"><h3>Edit note</h3><button class="iconbtn" data-close type="button" aria-label="Close">✕</button></div>
+    <textarea class="input" name="text" rows="6" maxlength="4000" aria-label="Note text">${esc(n.text)}</textarea>
+    <p class="small">Ctrl+Enter to save. Others see it marked "edited".</p>
+    <div class="mfoot"><button class="btn primary" name="save" type="button">Save</button><span class="spacer"></span>
+      <button class="btn" data-close type="button">Cancel</button></div>`);
+  const ta = $('[name=text]', el);
+  const save = () => {
+    const text = ta.value.trim();
+    if (!text) return toast('A note cannot be empty; delete it instead.', true);
+    close();
+    if (text !== n.text) ncall('edit_note', { id: n.id, text }, () => { n.text = text; n.edited_at = now(); });
+  };
+  $('[name=save]', el).onclick = save;
+  ta.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); };
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+}
+
 function mountNotes() {
   const f = $('#ncompose');
   if (!f) return;

@@ -595,6 +595,11 @@ class TasksApi(unittest.TestCase):
         code, out = self.call('add_note', author='Sam', text=' Shop closed Friday ', pinned=True)
         self.assertEqual((code, [(n['author'], n['text'], n['pinned']) for n in out['notes']]), (200, [('Sam', 'Shop closed Friday', 1)]))
         self.call('add_note', text='hi')
+        self.assertEqual(self.call('edit_note', id=out['id'], text='  ')[0], 400)
+        edited = self.call('edit_note', id=out['id'], text='Shop closed Saturday')[1]['notes'][0]
+        self.assertEqual(edited['text'], 'Shop closed Saturday')
+        self.assertIsNotNone(edited['edited_at'])
+        self.assertEqual(self.call('edit_note', id=999, text='x')[0], 400)
         self.assertEqual(self.call('pin_note', id=out['id'], pinned=False)[1]['notes'][0]['pinned'], 0)
         self.assertEqual([n['text'] for n in self.call('delete_note', id=out['id'])[1]['notes']], ['hi'])
 

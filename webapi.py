@@ -159,9 +159,18 @@ def add_note(a):
                 (_s(a.get('author'), 60) or None, text, int(bool(a.get('pinned'))), int(time.time())))[0]['id']
 
 
+def edit_note(a):
+    text = _s(a.get('text'), 4000)
+    if not text:
+        return 'A note cannot be empty; delete it instead.'
+    if not db.q('UPDATE notes SET text=?, edited_at=? WHERE id=? RETURNING id', (text, int(time.time()), int(a['id']))):
+        return 'That note was deleted.'
+
+
 NOTE_OPS = {
     'notes_load': lambda a: None,
     'add_note': add_note,
+    'edit_note': edit_note,
     'pin_note': lambda a: db.q('UPDATE notes SET pinned=? WHERE id=?', (int(bool(a.get('pinned'))), int(a['id']))) and None,
     'delete_note': lambda a: db.q('DELETE FROM notes WHERE id=?', (int(a['id']),)) and None,
 }
