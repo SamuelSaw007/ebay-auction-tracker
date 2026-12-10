@@ -68,13 +68,20 @@ def init():
         for stmt in SCHEMA.format(pk=pk).split(';'):
             if stmt.strip():
                 run(stmt)
-        cols = {r['name'] for r in run("SELECT column_name AS name FROM information_schema.columns WHERE table_name='watches'")} \
-            if DATABASE_URL else {r['name'] for r in run('PRAGMA table_info(watches)')}
-        for col, ddl in (('auction', 'INTEGER NOT NULL DEFAULT 1'), ('checked_ts', 'BIGINT'),  # added after first deploy
-                         ('max_bid', 'DOUBLE PRECISION'), ('max_state', 'INTEGER NOT NULL DEFAULT 0'),
-                         ('max_input', 'TEXT')):  # max_input: the max as typed, if not in the listing's currency  # max_state 1 = "over max" sent
+        for table, col, ddl in (('watches', 'auction', 'INTEGER NOT NULL DEFAULT 1'), ('watches', 'checked_ts', 'BIGINT'),
+                                ('watches', 'max_bid', 'DOUBLE PRECISION'),
+                                ('watches', 'max_state', 'INTEGER NOT NULL DEFAULT 0'),  # 1 = "over max" sent
+                                ('watches', 'max_input', 'TEXT'),  # the max as typed, if not in the listing's currency
+                                ('tasks', 'urgency', 'INTEGER NOT NULL DEFAULT 0'),  # 0 none, 1 low, 2 medium, 3 high
+                                ('tasks', 'pics', 'TEXT'), ('projects', 'pics', 'TEXT')):  # several PICs: "3,5" (was pic_id)
+            cols = {r['name'] for r in run('SELECT column_name AS name FROM information_schema.columns WHERE table_name=?',
+                                           (table,))} if DATABASE_URL else {r['name'] for r in run(f'PRAGMA table_info({table})')}
             if col not in cols:
-                run(f'ALTER TABLE watches ADD COLUMN {col} {ddl}')
+                run(f'ALTER TABLE {table} ADD COLUMN {col} {ddl}')
+        for t in ('tasks', 'projects'):  # one-time move of the old single PIC; pic_id is no longer used
+            run(f'UPDATE {t} SET pics=CAST(pic_id AS TEXT), pic_id=NULL WHERE pic_id IS NOT NULL')
+        import tasks  # here, not at the top: tasks imports db
+        tasks.two_lists(run)
         if DATABASE_URL:  # RLS with no policies: Supabase's public REST API can't touch these; our direct login still can
             for t in ('watches', 'alerts', 'settings', 'outbox', 'people', 'projects', 'lists', 'tasks'):
                 run(f'ALTER TABLE {t} ENABLE ROW LEVEL SECURITY')

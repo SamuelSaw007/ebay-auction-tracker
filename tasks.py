@@ -1,9 +1,9 @@
-"""Task board data (Trello-style): projects, each with its own ordered lists (columns), holding ordered tasks.
-A task is "done" when it sits in a list marked is_done. Used by the web app (webapi.py) and (later) the bot."""
+"""Task board data (Trello-style): projects, each with two lists (To do, Done), holding ordered tasks.
+A task is "done" when it sits in the list marked is_done. Used by the web app (webapi.py) and (later) the bot."""
 import time
 import db
 
-DEFAULT_LISTS = (('To do', 0), ('Doing', 0), ('Done', 1))
+DEFAULT_LISTS = (('To do', 0), ('Done', 1))
 COLORS = {'Maroon': '#b0384b', 'Coral': '#dc6a5c', 'Amber': '#d99a2b', 'Green': '#3f9e6e', 'Teal': '#2f8f9d',
           'Blue': '#4a74c9', 'Violet': '#8460c4', 'Grey': '#8a7f84'}
 
@@ -43,20 +43,20 @@ def project(pid):
     return r[0] if r else None
 
 
-def create_project(name, color=None, deadline_ts=None, pic_id=None, notes=None, now=None):
+def create_project(name, color=None, deadline_ts=None, pics=None, notes=None, now=None):
     with db.tx() as run:
         pos = run('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM projects')[0]['p']
-        pid = run('INSERT INTO projects(name, color, deadline_ts, pic_id, notes, position, created_at)'
+        pid = run('INSERT INTO projects(name, color, deadline_ts, pics, notes, position, created_at)'
                   ' VALUES(?, ?, ?, ?, ?, ?, ?) RETURNING id',
-                  (name.strip(), color, deadline_ts, pic_id, notes, pos, int(now or time.time())))[0]['id']
+                  (name.strip(), color, deadline_ts, pics, notes, pos, int(now or time.time())))[0]['id']
         for i, (n, done) in enumerate(DEFAULT_LISTS):
             run('INSERT INTO lists(project_id, name, position, is_done) VALUES(?, ?, ?, ?)', (pid, n, i, done))
     return pid
 
 
 def update_project(pid, **fields):
-    """fields among name, color, deadline_ts, pic_id, notes, archived."""
-    cols = [c for c in fields if c in ('name', 'color', 'deadline_ts', 'pic_id', 'notes', 'archived')]
+    """fields among name, color, deadline_ts, pics, notes, archived."""
+    cols = [c for c in fields if c in ('name', 'color', 'deadline_ts', 'pics', 'notes', 'archived')]
     if cols:
         db.q(f"UPDATE projects SET {', '.join(c + '=?' for c in cols)} WHERE id=?", (*[fields[c] for c in cols], pid))
 
@@ -73,57 +73,6 @@ def lists(pid):
     return db.q('SELECT * FROM lists WHERE project_id=? ORDER BY position, id', (pid,))
 
 
-def save_lists(pid, rows):
-    """rows: [{'id': id or None, 'name', 'is_done'}] in display order = the project's full set of lists.
-    Tasks in a removed list move to the first remaining list. Returns an error string, or None."""
-    rows = [r for r in rows if (r.get('name') or '').strip()]
-    if not rows:
-        return 'A project needs at least one list.'
-    with db.tx() as run:
-        ids = []
-        for i, r in enumerate(rows):
-            vals = (r['name'].strip(), i, int(bool(r.get('is_done'))))
-            if r.get('id'):
-                run('UPDATE lists SET name=?, position=?, is_done=? WHERE id=? AND project_id=?', (*vals, r['id'], pid))
-                ids.append(r['id'])
-            else:
-                ids.append(run('INSERT INTO lists(project_id, name, position, is_done) VALUES(?, ?, ?, ?) RETURNING id',
-                               (pid, *vals))[0]['id'])
-        gone = [l['id'] for l in run('SELECT id FROM lists WHERE project_id=?', (pid,)) if l['id'] not in ids]
-        for lid in gone:
-            run('UPDATE tasks SET list_id=? WHERE list_id=?', (ids[0], lid))
-            run('DELETE FROM lists WHERE id=?', (lid,))
-        _sync_done(run, pid)
-
-
-def add_list(pid, name):
-    with db.tx() as run:
-        pos = run('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM lists WHERE project_id=?', (pid,))[0]['p']
-        return run('INSERT INTO lists(project_id, name, position) VALUES(?, ?, ?) RETURNING id', (pid, name.strip(), pos))[0]['id']
-
-
-def update_list(lid, name=None, is_done=None):
-    with db.tx() as run:
-        r = run('UPDATE lists SET name=COALESCE(?, name), is_done=COALESCE(?, is_done) WHERE id=? RETURNING project_id',
-                (name.strip() if name else None, None if is_done is None else int(bool(is_done)), lid))
-        if r:
-            _sync_done(run, r[0]['project_id'])
-
-
-def delete_list(lid):
-    """Cards move to the project's first other list. Refuses to delete the last list."""
-    with db.tx() as run:
-        l = run('SELECT project_id FROM lists WHERE id=?', (lid,))
-        if not l:
-            return
-        rest = run('SELECT id FROM lists WHERE project_id=? AND id<>? ORDER BY position, id', (l[0]['project_id'], lid))
-        if not rest:
-            return 'A project needs at least one list.'
-        run('UPDATE tasks SET list_id=? WHERE list_id=?', (rest[0]['id'], lid))
-        run('DELETE FROM lists WHERE id=?', (lid,))
-        _sync_done(run, l[0]['project_id'])
-
-
 def snapshot():
     """Everything the web board needs, in one transaction (one DB round trip set)."""
     with db.tx() as run:
@@ -133,10 +82,30 @@ def snapshot():
                 'tasks': run('SELECT * FROM tasks ORDER BY position, id')}
 
 
-def reorder_lists(pid, ids):
+def reorder_projects(ids):
     with db.tx() as run:
-        for i, lid in enumerate(ids):
-            run('UPDATE lists SET position=? WHERE id=? AND project_id=?', (i, int(lid), pid))
+        for i, pid in enumerate(ids):
+            run('UPDATE projects SET position=? WHERE id=?', (i, int(pid)))
+
+
+def pic_list(pics):
+    """PICs are stored as comma-separated people ids ("3,5"); one task or project can have several."""
+    return [int(i) for i in (pics or '').split(',') if i]
+
+
+def two_lists(run):
+    """Every project has exactly To do + Done (the user wants just those two statuses). Cards in any other list
+    join To do or Done by that list's done flag. Idempotent; run from db.init."""
+    for p in run('SELECT id FROM projects'):
+        ls = run('SELECT id, is_done FROM lists WHERE project_id=? ORDER BY position, id', (p['id'],))
+        for name, flag in DEFAULT_LISTS:
+            mine = [l['id'] for l in ls if l['is_done'] == flag]
+            lid = mine[0] if mine else run('INSERT INTO lists(project_id, name, position, is_done) VALUES(?, ?, ?, ?)'
+                                           ' RETURNING id', (p['id'], name, flag, flag))[0]['id']
+            run('UPDATE lists SET name=?, position=? WHERE id=?', (name, flag, lid))
+            for other in mine[1:]:
+                run('UPDATE tasks SET list_id=? WHERE list_id=?', (lid, other))
+                run('DELETE FROM lists WHERE id=?', (other,))
 
 
 def _sync_done(run, pid, now=None):
@@ -154,20 +123,20 @@ def task(tid):
     return r[0] if r else None
 
 
-def add_task(pid, list_id, title, by=None, pic_id=None, due_ts=None, notes=None, now=None):
+def add_task(pid, list_id, title, by=None, pics=None, due_ts=None, notes=None, now=None):
     with db.tx() as run:
         pos = run('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM tasks WHERE list_id=?', (list_id,))[0]['p']
-        tid = run('INSERT INTO tasks(project_id, list_id, title, notes, pic_id, due_ts, position, created_at, created_by)'
+        tid = run('INSERT INTO tasks(project_id, list_id, title, notes, pics, due_ts, position, created_at, created_by)'
                   ' VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
-                  (pid, list_id, title.strip(), notes, pic_id, due_ts, pos, int(now or time.time()), by))[0]['id']
+                  (pid, list_id, title.strip(), notes, pics, due_ts, pos, int(now or time.time()), by))[0]['id']
         _sync_done(run, pid, now)
     return tid
 
 
 def update_task(tid, now=None, **fields):
-    """fields among title, notes, pic_id, due_ts, list_id, project_id. Changing list/project puts it at the end."""
+    """fields among title, notes, pics, due_ts, urgency, list_id, project_id. Changing list/project puts it at the end."""
     t = task(tid)
-    cols = [c for c in fields if c in ('title', 'notes', 'pic_id', 'due_ts', 'list_id', 'project_id')]
+    cols = [c for c in fields if c in ('title', 'notes', 'pics', 'due_ts', 'urgency', 'list_id', 'project_id')]
     if not t or not cols:
         return
     with db.tx() as run:
@@ -196,14 +165,9 @@ def move_task(tid, list_id, before_id=None, after_id=None, now=None):
 
 
 def complete_task(tid, now=None):
-    """Move to the project's first done list (adds a Done list if the project has none)."""
+    """Move to the project's Done list."""
     t = task(tid)
-    done = [l for l in lists(t['project_id']) if l['is_done']]
-    lid = done[0]['id'] if done else None
-    if lid is None:
-        lid = add_list(t['project_id'], 'Done')
-        db.q('UPDATE lists SET is_done=1 WHERE id=?', (lid,))
-    update_task(tid, now=now, list_id=lid)
+    update_task(tid, now=now, list_id=next(l['id'] for l in lists(t['project_id']) if l['is_done']))
 
 
 def delete_task(tid):
@@ -220,7 +184,7 @@ def open_tasks(pic_ids=None):
     rows = db.q('SELECT t.*, p.name AS project, p.color AS color, l.name AS list FROM tasks t'
                 ' JOIN lists l ON l.id=t.list_id JOIN projects p ON p.id=t.project_id'
                 ' WHERE l.is_done=0 AND p.archived=0 ORDER BY t.due_ts IS NULL, t.due_ts, t.id')
-    return [r for r in rows if not pic_ids or r['pic_id'] in pic_ids]
+    return [r for r in rows if not pic_ids or set(pic_ids) & set(pic_list(r['pics']))]
 
 
 def stats(now=None):

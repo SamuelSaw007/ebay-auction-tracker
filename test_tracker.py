@@ -489,13 +489,13 @@ class TaskBoard(unittest.TestCase):
             for t in ('tasks', 'lists', 'projects', 'people'):
                 run(f'DELETE FROM {t}')
         self.pid = tasks.create_project('Shop launch')
-        self.todo, self.doing, self.done = [l['id'] for l in tasks.lists(self.pid)]
+        self.todo, self.done = [l['id'] for l in tasks.lists(self.pid)]
 
     def order(self, lid):
         return [t['title'] for t in tasks.project_tasks(self.pid) if t['list_id'] == lid]
 
     def test_new_project_has_default_lists(self):
-        self.assertEqual([(l['name'], l['is_done']) for l in tasks.lists(self.pid)], [('To do', 0), ('Doing', 0), ('Done', 1)])
+        self.assertEqual([(l['name'], l['is_done']) for l in tasks.lists(self.pid)], [('To do', 0), ('Done', 1)])
 
     def test_move_between_neighbours_and_done_flag(self):
         a, b, c = (tasks.add_task(self.pid, self.todo, t) for t in 'ABC')
@@ -505,7 +505,7 @@ class TaskBoard(unittest.TestCase):
         self.assertEqual(self.order(self.todo), ['C', 'B', 'A'])
         tasks.move_task(b, self.done, now=100)                          # into an empty done list
         self.assertEqual(tasks.task(b)['done_at'], 100)
-        tasks.move_task(b, self.doing, now=200)                         # out again: not done
+        tasks.move_task(b, self.todo, now=200)                          # out again: not done
         self.assertIsNone(tasks.task(b)['done_at'])
         tasks.complete_task(c, now=300)
         self.assertEqual((tasks.task(c)['list_id'], tasks.task(c)['done_at']), (self.done, 300))
@@ -515,15 +515,31 @@ class TaskBoard(unittest.TestCase):
         tasks.move_task(c, self.todo, after_id=a)                       # board filtered to A and C: C dropped above A
         self.assertEqual(self.order(self.todo), ['C', 'A', 'B'])
 
-    def test_save_lists_moves_orphans_and_retags_done(self):
-        t = tasks.add_task(self.pid, self.doing, 'X')
-        err = tasks.save_lists(self.pid, [{'id': self.done, 'name': 'Shipped', 'is_done': True},
-                                          {'id': self.todo, 'name': 'Backlog', 'is_done': False}])
-        self.assertIsNone(err)
-        self.assertEqual([l['name'] for l in tasks.lists(self.pid)], ['Shipped', 'Backlog'])
-        self.assertEqual(tasks.task(t)['list_id'], self.done, 'task of the deleted list moves to the first list')
-        self.assertIsNotNone(tasks.task(t)['done_at'], 'and the first list is a done list now')
-        self.assertIn('at least one', tasks.save_lists(self.pid, [{'id': None, 'name': ' '}]))
+    def test_old_boards_fold_into_two_lists(self):
+        with db.tx() as run:
+            doing = run("INSERT INTO lists(project_id, name, position, is_done) VALUES(?, 'Doing', 5, 0) RETURNING id",
+                        (self.pid,))[0]['id']
+            shipped = run("INSERT INTO lists(project_id, name, position, is_done) VALUES(?, 'Shipped', 6, 1) RETURNING id",
+                          (self.pid,))[0]['id']
+        a, b = tasks.add_task(self.pid, doing, 'A'), tasks.add_task(self.pid, shipped, 'B')
+        db.init()
+        self.assertEqual([(l['id'], l['name']) for l in tasks.lists(self.pid)], [(self.todo, 'To do'), (self.done, 'Done')])
+        self.assertEqual((tasks.task(a)['list_id'], tasks.task(b)['list_id']), (self.todo, self.done))
+
+    def test_urgency_and_project_order(self):
+        t = tasks.add_task(self.pid, self.todo, 'U')
+        tasks.update_task(t, urgency=3)
+        self.assertEqual(tasks.task(t)['urgency'], 3)
+        other = tasks.create_project('Other')
+        tasks.reorder_projects([other, self.pid])
+        tasks.update_task(t, pics='3,5')
+        self.assertEqual([r['title'] for r in tasks.open_tasks([5])], ['U'], 'filter matches any of several PICs')
+        self.assertEqual(webapi._pics(['5', 3, 5]), '5,3')
+        with db.tx() as run:
+            run('UPDATE tasks SET pics=NULL, pic_id=7 WHERE id=?', (t,))
+        db.init()
+        self.assertEqual(tasks.task(t)['pics'], '7', 'old single PIC migrates')
+        self.assertEqual([p['id'] for p in tasks.projects()], [other, self.pid])
 
     def test_move_to_other_project_and_stats(self):
         other = tasks.create_project('Other')
@@ -541,17 +557,6 @@ class TaskBoard(unittest.TestCase):
         tasks.save_people([{'id': sam['id'], 'name': 'Sam', 'tg_user': 'samx'}])
         self.assertEqual([p['name'] for p in tasks.people()], ['Sam'])
         self.assertEqual(len(tasks.people(include_inactive=True)), 2)
-
-    def test_list_update_and_delete(self):
-        t = tasks.add_task(self.pid, self.doing, 'X')
-        tasks.update_list(self.doing, is_done=True)
-        self.assertIsNotNone(tasks.task(t)['done_at'])
-        tasks.update_list(self.doing, name='Review', is_done=False)
-        self.assertEqual((tasks.lists(self.pid)[1]['name'], tasks.task(t)['done_at']), ('Review', None))
-        self.assertIsNone(tasks.delete_list(self.doing))
-        self.assertEqual(tasks.task(t)['list_id'], self.todo, 'cards move to the first other list')
-        tasks.delete_list(self.done)
-        self.assertIn('at least one', tasks.delete_list(self.todo))
 
 
 class TasksApi(unittest.TestCase):
@@ -576,14 +581,13 @@ class TasksApi(unittest.TestCase):
         code, out = self.call('add_task', project_id=self.pid, list_id=self.todo, title='  Call DHL ')
         self.assertEqual(code, 200)
         self.assertEqual([t['title'] for t in out['state']['tasks'] if t['id'] == out['id']], ['Call DHL'])
-        code, out = self.call('update_task', id=out['id'], pic_id=None, due_ts='', notes='')
+        code, out = self.call('update_task', id=out['id'], pics=[], due_ts='', notes='')
         self.assertEqual(code, 200)
         self.assertEqual(self.call('update_task', id=1, title='  ')[0], 400)
         self.assertEqual(self.call('bogus')[0], 400)
         self.assertEqual(self.call('move_task')[0], 400, 'missing args are a 400, not a crash')
-        self.assertEqual(self.call('delete_list', id=self.todo)[0], 200)
-        tasks.delete_list(self.doing)
-        self.assertEqual(self.call('delete_list', id=self.done), (400, {'error': 'A project needs at least one list.'}))
+        self.assertEqual(self.call('update_task', id=1, urgency=9)[1]['state']['tasks'][0]['urgency'], 3, 'clamped')
+        self.assertEqual(self.call('add_list', project_id=self.pid, name='X')[0], 400, 'lists are fixed now')
 
 
     def test_watch_ops(self):

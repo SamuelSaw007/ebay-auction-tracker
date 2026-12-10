@@ -3,6 +3,7 @@
 const COLORS = { Maroon: '#b0384b', Coral: '#dc6a5c', Amber: '#d99a2b', Green: '#3f9e6e', Teal: '#2f8f9d',
                  Blue: '#4a74c9', Violet: '#8460c4', Grey: '#8a7f84' };
 const AVATAR = ['#b0384b', '#4a74c9', '#3f9e6e', '#8460c4', '#d99a2b', '#2f8f9d', '#dc6a5c', '#6d8a3a'];
+const URGENCY = ['', 'Low', 'Medium', 'High'];  // tasks.urgency 0..3
 const MYT = 8 * 3600;  // Kuala Lumpur, no DST
 const POLL_MS = 20000;
 
@@ -42,6 +43,22 @@ function avatarColor(name) {
   let h = 0; for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return AVATAR[h % AVATAR.length];
 }
+const picIds = x => x?.pics ? String(x.pics).split(',').map(Number) : [];  // several PICs, stored as "3,5"
+const avatars = x => { const ps = picIds(x).map(person).filter(Boolean); return ps.length ? `<span class="avs">${ps.map(avatar).join('')}</span>` : ''; };
+const picNames = x => picIds(x).map(person).filter(Boolean).map(p => p.name).join(', ');
+function peoplePicker(selected) {  // toggle chips; read back with pickedPeople()
+  const ppl = S.people.filter(x => x.active || selected.includes(x.id));
+  return ppl.length ? `<div class="picks">${ppl.map(x => { const on = selected.includes(x.id);
+    return `<button type="button" class="chip small ${on ? 'on' : ''}" data-person="${x.id}" aria-pressed="${on}">${esc(x.name)}</button>`; }).join('')}</div>`
+    : '<p class="small">No people yet: add them with the People button.</p>';
+}
+const pickedPeople = el => [...el.querySelectorAll('[data-person].on')].map(b => +b.dataset.person);
+function wirePicker(el, onChange) {
+  el.querySelectorAll('[data-person]').forEach(b => b.onclick = () => {
+    b.classList.toggle('on'); b.setAttribute('aria-pressed', b.classList.contains('on'));
+    onChange?.(pickedPeople(el));
+  });
+}
 const avatar = p => p ? `<span class="av" style="background:${avatarColor(p.name)}" title="PIC: ${esc(p.name)}">${esc(initials(p.name))}</span>` : '';
 
 // MYT date helpers (the board always shows Kuala Lumpur time, whatever the device's timezone)
@@ -53,6 +70,8 @@ function toInputs(ts) {
   const p = mytParts(ts);
   return { date: `${p.y}-${pad(p.m + 1)}-${pad(p.d)}`, time: (p.H === 23 && p.M === 59) ? '' : `${pad(p.H)}:${pad(p.M)}` };
 }
+// A typed year is "complete" from its first digit (0002-…), so only accept 2000+ before saving.
+const badYear = date => !!date && +date.slice(0, 4) < 2000;
 function fromInputs(date, time) {
   if (!date) return null;
   const [y, m, d] = date.split('-').map(Number), [H, M] = (time || '23:59').split(':').map(Number);
@@ -156,7 +175,7 @@ function render() {
   const { sec, pid } = route();
   const p = pid && project(pid);
   if (pid && !p) { location.hash = '#/tasks'; return; }
-  const active = S.projects.filter(x => !x.archived);
+  const active = S.projects.filter(x => !x.archived).sort((a, b) => a.position - b.position || a.id - b.id);
   const peopleActive = S.people.filter(x => x.active);
   app.innerHTML = `
   <header class="top">
@@ -170,7 +189,7 @@ function render() {
     </div>
     ${sec !== 'tasks' ? '' : `<nav class="chips" aria-label="Projects">
       <button class="chip ${!p ? 'on' : ''}" data-go="" type="button">📋 All projects</button>
-      ${active.map(x => `<button class="chip ${p && p.id === x.id ? 'on' : ''}" data-go="${x.id}" type="button"><span class="dot" style="background:${esc(x.color || COLORS.Maroon)}"></span>${esc(x.name)}</button>`).join('')}
+      <span class="pchips">${active.map(x => `<button class="chip ${p && p.id === x.id ? 'on' : ''}" data-go="${x.id}" data-pid="${x.id}" type="button" title="Drag to reorder"><span class="dot" style="background:${esc(x.color || COLORS.Maroon)}"></span>${esc(x.name)}</button>`).join('')}</span>
       <button class="chip" data-act="newproject" type="button">＋ New project</button>
     </nav>
     ${peopleActive.length ? `<div class="filters"><span>PIC</span>
@@ -180,20 +199,21 @@ function render() {
   <main>${sec !== 'tasks' ? ebayHtml(sec) : p ? boardHtml(p) : overviewHtml()}</main>`;
   setSaving();
   if (sec !== 'tasks') return mountEbay(sec);
+  mountChips();
   if (p) mountBoard(p);
 }
 
-const visible = t => !pics.size || pics.has(t.pic_id);
+const visible = t => !pics.size || picIds(t).some(id => pics.has(id));
 
 function overviewHtml() {
-  const active = S.projects.filter(x => !x.archived), archived = S.projects.filter(x => x.archived);
+  const active = S.projects.filter(x => !x.archived).sort((a, b) => a.position - b.position || a.id - b.id), archived = S.projects.filter(x => x.archived);
   const cards = active.map(p => {
     const ts = S.tasks.filter(t => t.project_id === p.id), done = ts.filter(t => isDoneList(t.list_id)).length;
     const overdue = ts.filter(t => !isDoneList(t.list_id) && t.due_ts && t.due_ts < now()).length;
-    const owner = person(p.pic_id);
+    const owner = picNames(p);
     return `<button class="pcard" style="--c:${esc(p.color || COLORS.Maroon)}" data-go="${p.id}" type="button">
       <h3>${esc(p.name)}</h3>
-      <div class="meta">${owner ? `<span>👤 ${esc(owner.name)}</span>` : ''}
+      <div class="meta">${owner ? `<span>👤 ${esc(owner)}</span>` : ''}
         ${p.deadline_ts ? `<span>🎯 ${esc(dueLabel(p.deadline_ts))} · ${deadlineText(p.deadline_ts)}</span>` : ''}
         ${!owner && !p.deadline_ts ? '<span>No owner or deadline yet</span>' : ''}</div>
       <div class="prog"><i style="width:${ts.length ? 100 * done / ts.length : 0}%"></i></div>
@@ -208,13 +228,13 @@ function overviewHtml() {
   };
   const names = ['Overdue', 'Today', 'Next 7 days', 'Later', 'No date'];
   const groups = names.map((n, i) => {
-    const rows = open.filter(t => bucket(t) === i).sort((a, b) => (a.due_ts || 0) - (b.due_ts || 0));
+    const rows = open.filter(t => bucket(t) === i).sort((a, b) => (b.urgency || 0) - (a.urgency || 0) || (a.due_ts || 0) - (b.due_ts || 0));
     if (!rows.length) return '';
     return `<div class="group"><h4>${n} · ${rows.length}</h4>${rows.map(t => {
-      const p = project(t.project_id), l = byId(S.lists, t.list_id), who = person(t.pic_id);
+      const p = project(t.project_id);
       return `<button class="trow" style="--c:${esc(p?.color || COLORS.Maroon)}" data-open="${t.id}" type="button">
-        <span class="t"><b>${esc(t.title)}</b><small>${esc(p?.name)} · ${esc(l?.name)}</small></span>
-        ${t.due_ts ? `<span class="due ${dueState(t.due_ts, false)}">📅 ${esc(dueLabel(t.due_ts))}</span>` : ''}${avatar(who)}</button>`;
+        <span class="t"><b>${esc(t.title)}</b><small>${esc(p?.name)}</small></span>${urgBadge(t)}
+        ${t.due_ts ? `<span class="due ${dueState(t.due_ts, false)}">📅 ${esc(dueLabel(t.due_ts))}</span>` : ''}${avatars(t)}</button>`;
     }).join('')}</div>`;
   }).join('');
   return `
@@ -229,15 +249,13 @@ function boardHtml(p) {
   const ls = listsOf(p.id), all = S.tasks.filter(t => t.project_id === p.id);
   const done = all.filter(t => isDoneList(t.list_id)).length;
   const overdue = all.filter(t => !isDoneList(t.list_id) && t.due_ts && t.due_ts < now()).length;
-  const owner = person(p.pic_id);
+  const owner = picNames(p);
   const info = [`<b>${done}/${all.length} done</b>`, overdue ? `<span class="red">${overdue} overdue</span>` : '',
-    owner ? `👤 ${esc(owner.name)}` : '', p.deadline_ts ? `🎯 ${esc(dueLabel(p.deadline_ts))} (${deadlineText(p.deadline_ts)})` : ''].filter(Boolean).join(' · ');
+    owner ? `👤 ${esc(owner)}` : '', p.deadline_ts ? `🎯 ${esc(dueLabel(p.deadline_ts))} (${deadlineText(p.deadline_ts)})` : ''].filter(Boolean).join(' · ');
   const cols = ls.map(l => {
     const ts = tasksOf(l.id).filter(visible);
     return `<section class="col ${l.is_done ? 'done' : ''}" data-list="${l.id}">
-      <div class="chead" title="Drag to reorder lists"><span class="name">${esc(l.name)}</span><span class="count">${ts.length}</span>
-        ${l.is_done ? '<span class="donetag">✓ done</span>' : ''}
-        <button class="iconbtn" data-listmenu="${l.id}" type="button" aria-label="List options">⋯</button></div>
+      <div class="chead"><span class="name">${l.is_done ? '✓ Done' : 'To do'}</span><span class="count">${ts.length}</span></div>
       <div class="cards" data-list="${l.id}">${ts.map(t => cardHtml(t, l.is_done)).join('')}</div>
       <div class="cfoot" data-foot="${l.id}"></div>
     </section>`;
@@ -247,16 +265,15 @@ function boardHtml(p) {
         ${p.notes ? `<div class="notes">${esc(p.notes)}</div>` : ''}</div>
       <button class="btn" data-editproject="${p.id}" type="button">✎ Edit project</button>
     </div>
-    <div class="cols" style="--c:${esc(p.color || COLORS.Maroon)}">${cols}
-      <div class="newcol"><input class="input" id="newlist" placeholder="+ Add another list" aria-label="New list name" maxlength="80"></div>
-    </div>`;
+    <div class="cols" style="--c:${esc(p.color || COLORS.Maroon)}">${cols}</div>`;
 }
 
+const urgBadge = t => t.urgency ? `<span class="urg u${t.urgency}" title="Urgency: ${URGENCY[t.urgency]}">${URGENCY[t.urgency]}</span>` : '';
+
 function cardHtml(t, done) {
-  const who = person(t.pic_id);
   return `<button class="card ${done ? 'isdone' : ''} ${t.id < 0 ? 'temp' : ''}" data-open="${t.id}" data-id="${t.id}" type="button">
     <div class="title">${esc(t.title)}</div>
-    <div class="cmeta">${t.due_ts ? `<span class="due ${dueState(t.due_ts, done)}">📅 ${esc(dueLabel(t.due_ts))}</span>` : ''}${t.notes ? '<span class="muted" title="Has notes">≡</span>' : ''}${avatar(who)}</div>
+    <div class="cmeta">${done ? '' : urgBadge(t)}${t.due_ts ? `<span class="due ${dueState(t.due_ts, done)}">📅 ${esc(dueLabel(t.due_ts))}</span>` : ''}${t.notes ? '<span class="muted" title="Has notes">≡</span>' : ''}${avatars(t)}</div>
   </button>`;
 }
 
@@ -281,7 +298,7 @@ function renderFoot(foot) {
     const l = byId(S.lists, lid), id = tempSeq--;
     const pos = Math.max(0, ...tasksOf(lid).map(t => t.position)) + 1;
     mutate('add_task', { project_id: l.project_id, list_id: lid, title }, () => S.tasks.push({
-      id, project_id: l.project_id, list_id: lid, title, notes: null, pic_id: null, due_ts: null, position: pos,
+      id, project_id: l.project_id, list_id: lid, title, notes: null, pics: null, urgency: 0, due_ts: null, position: pos,
       created_at: now(), done_at: l.is_done ? now() : null }), id);
   };
   ok.onclick = submit;
@@ -290,31 +307,18 @@ function renderFoot(foot) {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
     if (e.key === 'Escape') { composer = null; render(); }
   };
+  if (document.querySelector('.overlay')) return;
   ta.focus();
   ta.setSelectionRange(ta.value.length, ta.value.length);
 }
 
 async function mountBoard(p) {
   document.querySelectorAll('[data-foot]').forEach(renderFoot);
-  const nl = $('#newlist');
-  nl.onkeydown = e => {
-    if (e.key !== 'Enter' || !nl.value.trim()) return;
-    const name = nl.value.trim(), id = tempSeq--;
-    const pos = Math.max(0, ...listsOf(p.id).map(l => l.position)) + 1;
-    mutate('add_list', { project_id: p.id, name }, () => S.lists.push({ id, project_id: p.id, name, position: pos, is_done: 0 }), id);
-    setTimeout(() => $('#newlist')?.focus(), 0);
-  };
-  const Sortable = await (SortableP ??= import('https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/+esm').then(m => m.default));
-  sortables.forEach(s => s.el?.isConnected && s.destroy());
-  sortables = [];
+  const Sortable = await sortableLib();
   const cols = $('.cols');
   if (!cols) return;
-  // forceFallback: pointer-driven dragging, the same on mouse and touch; press-and-hold on touch so swiping still scrolls
-  const common = { animation: 150, delay: 170, delayOnTouchOnly: true, forceFallback: true, fallbackTolerance: 4,
-                   ghostClass: 'ghost', fallbackClass: 'dragging',
-                   onStart: () => { dragging = true; }, onUnchoose: () => setTimeout(endDrag, 0) };
   for (const el of cols.querySelectorAll('.cards')) {
-    sortables.push(Sortable.create(el, { ...common, group: 'cards',
+    sortables.push(Sortable.create(el, { ...DRAG, group: 'cards',
       onEnd: e => {
         dragging = false;
         if (e.from === e.to && e.oldIndex === e.newIndex) return endDrag();
@@ -330,14 +334,28 @@ async function mountBoard(p) {
         dirty = false;
       } }));
   }
-  sortables.push(Sortable.create(cols, { ...common, handle: '.chead', draggable: '.col', filter: '.iconbtn', preventOnFilter: false,
-    onEnd: e => {
-      dragging = false;
-      if (e.oldIndex === e.newIndex) return endDrag();
-      const ids = [...cols.querySelectorAll('.col')].map(c => +c.dataset.list);
-      mutate('reorder_lists', { project_id: p.id, ids }, () => ids.forEach((id, i) => { byId(S.lists, id).position = i; }));
-      dirty = false;
-    } }));
+}
+
+// forceFallback: pointer-driven dragging, the same on mouse and touch; press-and-hold on touch so swiping still scrolls
+const DRAG = { animation: 150, delay: 170, delayOnTouchOnly: true, forceFallback: true, fallbackTolerance: 4,
+               ghostClass: 'ghost', fallbackClass: 'dragging',
+               onStart: () => { dragging = true; }, onUnchoose: () => setTimeout(endDrag, 0) };
+async function sortableLib() {  // called once per render: drop the instances whose elements were replaced
+  const Sortable = await (SortableP ??= import('https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/+esm').then(m => m.default));
+  sortables = sortables.filter(s => s.el?.isConnected || (s.destroy(), false));
+  return Sortable;
+}
+
+async function mountChips() {  // drag project chips to reorder projects
+  const Sortable = await sortableLib(), el = $('.pchips');
+  if (!el) return;
+  sortables.push(Sortable.create(el, { ...DRAG, onEnd: e => {
+    dragging = false;
+    if (e.oldIndex === e.newIndex) return endDrag();
+    const ids = [...el.children].map(c => +c.dataset.pid);
+    mutate('reorder_projects', { ids }, () => ids.forEach((id, i) => { project(id).position = i; }));
+    dirty = false;
+  } }));
 }
 function endDrag() {
   if (dragging) return;
@@ -346,12 +364,11 @@ function endDrag() {
 
 // ---------- clicks (one delegated handler) ----------
 app.addEventListener('click', e => {
-  const el = e.target.closest('[data-go],[data-open],[data-act],[data-pic],[data-editproject],[data-listmenu]');
+  const el = e.target.closest('[data-go],[data-open],[data-act],[data-pic],[data-editproject]');
   if (!el) return;
   if (el.dataset.go !== undefined) { location.hash = el.dataset.go ? `#/p/${el.dataset.go}` : '#/tasks'; composer = null; return; }
   if (el.dataset.open) return openTask(+el.dataset.open);
   if (el.dataset.editproject) return projectModal(+el.dataset.editproject);
-  if (el.dataset.listmenu) return listMenu(+el.dataset.listmenu, el);
   if (el.dataset.pic) {
     if (el.dataset.pic === 'clear') pics.clear(); else { const id = +el.dataset.pic; pics.has(id) ? pics.delete(id) : pics.add(id); }
     store('set', 'tasks_pics', JSON.stringify([...pics]));
@@ -385,33 +402,6 @@ function menu(anchor, items) {
     if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('pointerdown', close); }
   }), 0);
   m.addEventListener('keydown', ev => { if (ev.key === 'Escape') { m.remove(); anchor.focus(); } });
-}
-
-function listMenu(lid, anchor) {
-  const l = byId(S.lists, lid);
-  menu(anchor, [
-    ['Rename list', () => {
-      const name = prompt('List name', l.name)?.trim();
-      if (name && name !== l.name) mutate('update_list', { id: lid, name }, () => { l.name = name; });
-    }],
-    [l.is_done ? 'Stop counting as "done"' : 'Count cards here as done', () => {
-      const v = l.is_done ? 0 : 1;
-      mutate('update_list', { id: lid, is_done: v }, () => {
-        l.is_done = v;
-        tasksOf(lid).forEach(t => { t.done_at = v ? (t.done_at || now()) : null; });
-      });
-    }],
-    ['Delete list…', () => {
-      const ls = listsOf(l.project_id), n = tasksOf(lid).length;
-      if (ls.length < 2) return toast('A project needs at least one list.', true);
-      const to = ls.find(x => x.id !== l.id);
-      if (!confirm(`Delete the list "${l.name}"?` + (n ? `\nIts ${n} card${n > 1 ? 's' : ''} will move to "${to.name}".` : ''))) return;
-      mutate('delete_list', { id: lid }, () => {
-        tasksOf(lid).forEach(t => { t.list_id = to.id; t.done_at = to.is_done ? (t.done_at || now()) : null; });
-        S.lists = S.lists.filter(x => x.id !== l.id);
-      });
-    }, true],
-  ]);
 }
 
 // ---------- modals ----------
@@ -451,20 +441,19 @@ function openTask(id) {
   const t = byId(S.tasks, id);
   if (!t) return;
   const p = project(t.project_id), done = isDoneList(t.list_id);
-  const ppl = S.people.filter(x => x.active || x.id === t.pic_id);
   const { date, time } = toInputs(t.due_ts);
   const { el, close } = modal(`
     <div class="mhead"><h3>Task</h3><button class="iconbtn" data-close type="button" aria-label="Close">✕</button></div>
     <label class="field"><span>Title</span><input class="input" name="title" maxlength="300" value="${esc(t.title)}"></label>
     <label class="field"><span>Notes</span><textarea class="input" name="notes" maxlength="5000" placeholder="Details, links, checklist…">${esc(t.notes || '')}</textarea></label>
+    <div class="field"><span>PIC (people in charge, tap to add or remove)</span>${peoplePicker(picIds(t))}</div>
     <div class="row stack">
-      <label class="field"><span>PIC (person in charge)</span><select class="input" name="pic">${pickerOptions(ppl, t.pic_id, '— nobody —')}</select></label>
       <label class="field"><span>Due date</span><input class="input" type="date" name="date" value="${date}"></label>
       <label class="field"><span>Time (optional)</span><input class="input" type="time" name="time" value="${time}" step="900"></label>
     </div>
     <div class="row stack">
       <label class="field"><span>Project</span><select class="input" name="project">${pickerOptions(S.projects.filter(x => !x.archived || x.id === t.project_id), t.project_id)}</select></label>
-      <label class="field"><span>List</span><select class="input" name="list">${pickerOptions(listsOf(t.project_id), t.list_id)}</select></label>
+      <label class="field"><span>Urgency</span><select class="input" name="urgency">${URGENCY.map((u, i) => `<option value="${i}" ${(t.urgency || 0) === i ? 'selected' : ''}>${u || '— none —'}</option>`).join('')}</select></label>
     </div>
     <p class="small">Changes save as you make them. ${t.created_by ? `Added by ${esc(t.created_by)}.` : ''}</p>
     <div class="mfoot">
@@ -483,8 +472,9 @@ function openTask(id) {
   };
   f('title').onkeydown = e => { if (e.key === 'Enter') f('title').blur(); };
   f('notes').onchange = () => { const v = f('notes').value.trim() || null; save({ notes: v }, x => { x.notes = v; }); };
-  f('pic').onchange = () => { const v = f('pic').value ? +f('pic').value : null; save({ pic_id: v }, x => { x.pic_id = v; }); };
+  wirePicker(el, ids => save({ pics: ids }, x => { x.pics = ids.join(',') || null; }));
   const saveDue = () => {
+    if (badYear(f('date').value)) return;  // still typing the year
     if (!f('date').value && f('time').value) f('time').value = '';
     const v = fromInputs(f('date').value, f('time').value);
     save({ due_ts: v }, x => { x.due_ts = v; });
@@ -497,17 +487,9 @@ function openTask(id) {
       const x = byId(S.tasks, id); x.project_id = real(np); x.list_id = first?.id ?? x.list_id;
       x.position = Math.max(0, ...tasksOf(x.list_id).map(y => y.position)) + 1;
     });
-    f('list').innerHTML = pickerOptions(listsOf(np), first?.id);
     toast(`Moved to ${project(np)?.name}`);
   };
-  f('list').onchange = () => {
-    const lid = +f('list').value;
-    mutate('update_task', { id: tid(), list_id: lid }, () => {
-      const x = byId(S.tasks, id); x.list_id = real(lid);
-      x.position = Math.max(0, ...tasksOf(lid).map(y => y.position)) + 1;
-      x.done_at = isDoneList(lid) ? (x.done_at || now()) : null;
-    });
-  };
+  f('urgency').onchange = () => { const v = +f('urgency').value; save({ urgency: v }, x => { x.urgency = v; }); };
   f('done').onclick = () => {
     const x = byId(S.tasks, id), wasDone = isDoneList(x.list_id), ls = listsOf(x.project_id);
     if (wasDone) {
@@ -527,9 +509,9 @@ function openTask(id) {
     close();
     toast('Task deleted', false, { label: 'Undo', fn: () => {
       const nid = tempSeq--;
-      mutate('add_task', { project_id: backup.project_id, list_id: backup.list_id, title: backup.title, pic_id: backup.pic_id, due_ts: backup.due_ts },
+      mutate('add_task', { project_id: backup.project_id, list_id: backup.list_id, title: backup.title, pics: picIds(backup), due_ts: backup.due_ts },
         () => S.tasks.push({ ...backup, id: nid }), nid);
-      if (backup.notes) queue.then(() => mutate('update_task', { id: nid, notes: backup.notes }, () => {}));
+      if (backup.notes || backup.urgency) queue.then(() => mutate('update_task', { id: nid, notes: backup.notes, urgency: backup.urgency || 0 }, () => {}));
     } });
   });
   if (!t.title) f('title').focus();
@@ -538,7 +520,6 @@ function openTask(id) {
 function projectModal(pid) {
   const p = pid ? project(pid) : null;
   let color = p?.color || COLORS.Maroon;
-  const ppl = S.people.filter(x => x.active || x.id === p?.pic_id);
   const { date } = toInputs(p?.deadline_ts);
   const { el, close } = modal(`
     <div class="mhead"><h3>${p ? 'Edit project' : 'New project'}</h3><button class="iconbtn" data-close type="button" aria-label="Close">✕</button></div>
@@ -546,11 +527,10 @@ function projectModal(pid) {
     <div class="field"><span>Colour</span><div class="swatches">${Object.entries(COLORS).map(([n, c]) =>
       `<button class="swatch ${c === color ? 'on' : ''}" style="background:${c}" data-color="${c}" type="button" aria-label="${n}" title="${n}"></button>`).join('')}</div></div>
     <div class="row stack">
-      <label class="field"><span>PIC (owner)</span><select class="input" name="pic">${pickerOptions(ppl, p?.pic_id, '— nobody —')}</select></label>
       <label class="field"><span>Deadline (optional)</span><input class="input" type="date" name="deadline" value="${date}"></label>
     </div>
+    <div class="field"><span>PIC (owners, tap to add or remove)</span>${peoplePicker(picIds(p))}</div>
     <label class="field"><span>Goal / notes</span><textarea class="input" name="notes" maxlength="2000">${esc(p?.notes || '')}</textarea></label>
-    ${p ? '' : '<p class="small">Starts with To do · Doing · Done. Rename, add or remove lists on the board (⋯ on a list).</p>'}
     <div class="mfoot">
       <button class="btn primary" name="save" type="button">${p ? 'Save' : 'Create project'}</button>
       <span class="spacer"></span>
@@ -559,6 +539,7 @@ function projectModal(pid) {
       <button class="btn" data-close type="button">Cancel</button>
     </div>`, color);
   const f = n => el.querySelector(`[name=${n}]`);
+  wirePicker(el);
   el.querySelectorAll('[data-color]').forEach(b => b.onclick = () => {
     color = b.dataset.color;
     el.querySelectorAll('.swatch').forEach(s => s.classList.toggle('on', s === b));
@@ -568,15 +549,16 @@ function projectModal(pid) {
   f('save').onclick = () => {
     const name = f('name').value.trim();
     if (!name) { f('name').focus(); return toast('Give the project a name.', true); }
-    const fields = { name, color, pic_id: f('pic').value ? +f('pic').value : null,
+    if (badYear(f('deadline').value)) { f('deadline').focus(); return toast('Check the deadline year.', true); }
+    const fields = { name, color, pics: pickedPeople(el),
                      deadline_ts: fromInputs(f('deadline').value, ''), notes: f('notes').value.trim() || null };
     if (p) {
-      mutate('update_project', { id: real(p.id), ...fields }, () => Object.assign(project(p.id), fields));
+      mutate('update_project', { id: real(p.id), ...fields }, () => Object.assign(project(p.id), fields, { pics: fields.pics.join(',') || null }));
     } else {
-      const id = tempSeq--, lid = [tempSeq--, tempSeq--, tempSeq--];
+      const id = tempSeq--, lid = [tempSeq--, tempSeq--];
       mutate('create_project', fields, () => {
-        S.projects.push({ id, archived: 0, position: 1e9, created_at: now(), ...fields });
-        ['To do', 'Doing', 'Done'].forEach((n, i) => S.lists.push({ id: lid[i], project_id: id, name: n, position: i, is_done: i === 2 ? 1 : 0 }));
+        S.projects.push({ id, archived: 0, position: 1e9, created_at: now(), ...fields, pics: fields.pics.join(',') || null });
+        ['To do', 'Done'].forEach((n, i) => S.lists.push({ id: lid[i], project_id: id, name: n, position: i, is_done: i }));
       }, id);
       // the temp list ids resolve when the server state arrives; until then the board is read-only for them
       location.hash = `#/p/${id}`;
@@ -601,7 +583,7 @@ function projectModal(pid) {
 
 function peopleModal() {
   const rows = S.people.filter(x => x.active).map(x => ({ id: x.id, name: x.name, tg_user: x.tg_user || '' }));
-  const openCount = id => S.tasks.filter(t => t.pic_id === id && !isDoneList(t.list_id)).length;
+  const openCount = id => S.tasks.filter(t => picIds(t).includes(id) && !isDoneList(t.list_id)).length;
   const { el, close } = modal(`
     <div class="mhead"><h3>People</h3><button class="iconbtn" data-close type="button" aria-label="Close">✕</button></div>
     <p class="small">Who can be PIC of tasks and projects. The Telegram username is optional; it's for @mentions in future reminders.</p>

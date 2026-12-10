@@ -36,14 +36,19 @@ def _i(v):
     return None if v in (None, '') else int(v)
 
 
+def _pics(v):
+    """[3, 5] -> "3,5" (None when empty)."""
+    return ','.join(dict.fromkeys(str(int(i)) for i in (v or []))) or None
+
+
 def _s(v, n):
     return None if v is None else str(v).strip()[:n]
 
 
 def _task_fields(a):
     f = {}
-    for k, conv in (('title', lambda v: _s(v, 300)), ('notes', lambda v: _s(v, 5000) or None), ('pic_id', _i),
-                    ('due_ts', _i), ('list_id', _i), ('project_id', _i)):
+    for k, conv in (('title', lambda v: _s(v, 300)), ('notes', lambda v: _s(v, 5000) or None), ('pics', _pics),
+                    ('due_ts', _i), ('urgency', lambda v: min(3, max(0, int(v or 0)))), ('list_id', _i), ('project_id', _i)):
         if k in a:
             f[k] = conv(a[k])
     if 'title' in f and not f['title']:
@@ -54,7 +59,7 @@ def _task_fields(a):
 def _project_fields(a):
     f = {}
     for k, conv in (('name', lambda v: _s(v, 120)), ('color', lambda v: _s(v, 9)), ('deadline_ts', _i),
-                    ('pic_id', _i), ('notes', lambda v: _s(v, 2000) or None), ('archived', lambda v: int(bool(v)))):
+                    ('pics', _pics), ('notes', lambda v: _s(v, 2000) or None), ('archived', lambda v: int(bool(v)))):
         if k in a:
             f[k] = conv(a[k])
     if 'name' in f and not f['name']:
@@ -150,7 +155,7 @@ READ_OPS = {  # read-only extras, returned as-is
 # op -> function(args) returning a new id, an error string ("!..."), or None
 OPS = {
     'add_task': lambda a: tasks.add_task(int(a['project_id']), int(a['list_id']), _s(a['title'], 300) or 'Untitled',
-                                         by='web', pic_id=_i(a.get('pic_id')), due_ts=_i(a.get('due_ts'))),
+                                         by='web', pics=_pics(a.get('pics')), due_ts=_i(a.get('due_ts'))),
     'update_task': lambda a: tasks.update_task(int(a['id']), **_task_fields(a)),
     'move_task': lambda a: tasks.move_task(int(a['id']), int(a['list_id']), _i(a.get('before')), _i(a.get('after'))),
     'complete_task': lambda a: tasks.complete_task(int(a['id'])),
@@ -158,11 +163,7 @@ OPS = {
     'create_project': lambda a: tasks.create_project(**_project_fields(a)),
     'update_project': lambda a: tasks.update_project(int(a['id']), **_project_fields(a)),
     'delete_project': lambda a: tasks.delete_project(int(a['id'])),
-    'add_list': lambda a: tasks.add_list(int(a['project_id']), _s(a['name'], 80) or 'List'),
-    'update_list': lambda a: tasks.update_list(int(a['id']), _s(a.get('name'), 80),
-                                               None if a.get('is_done') is None else bool(a['is_done'])),
-    'delete_list': lambda a: tasks.delete_list(int(a['id'])),
-    'reorder_lists': lambda a: tasks.reorder_lists(int(a['project_id']), [int(i) for i in a['ids']]),
+    'reorder_projects': lambda a: tasks.reorder_projects([int(i) for i in a['ids']]),
     'save_people': lambda a: tasks.save_people([{'id': _i(p.get('id')), 'name': _s(p.get('name'), 60),
                                                  'tg_user': _s(p.get('tg_user'), 40)} for p in a['people']]),
     'load': lambda a: None,

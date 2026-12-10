@@ -7,11 +7,11 @@ until someone taps **✅ Got it**. Fully hosted: no PC needs to stay on.
 Settings. Every click updates the screen at once and saves in the background (`api/app.py` → `webapi.py`); it
 refreshes every 20 s to show others' changes. On a phone, *Add to Home Screen* makes it an app icon.
 
-**Tasks (Trello-style):** the **Tasks** page has one board per project/goal, each with its own lists
-(To do · Doing · Done to start; rename, add, reorder by dragging a list header, tick which lists count as done).
-Drag cards between lists (on a phone, press and hold first), click a card to edit title, notes, PIC, due date or move it.
-**All projects** shows progress, deadlines and every open task by urgency; filter anything by PIC. PICs come from
-**People** (button on the Tasks page). Code: `tasks.py` (data), `public/app.js` (UI, SortableJS for dragging).
+**Tasks (Trello-style):** the **Tasks** page has one board per project/goal with two columns, **To do** and
+**Done**. Drag cards between them (on a phone, press and hold first); drag the project chips in the top bar to reorder
+projects. Click a card to edit title, notes, PICs (several people allowed), urgency (Low/Medium/High), due date, or move
+it to another project. **All projects** shows progress, deadlines and every open task by date, most urgent first; filter
+by PIC. PICs come from **People** (button on the Tasks page). Code: `tasks.py` (data), `public/app.js` (UI, SortableJS for dragging).
 
 **Daily digest:** every day at 8pm MYT the bot posts the auctions ending in the next 16 hours.
 
