@@ -33,7 +33,9 @@ CREATE TABLE IF NOT EXISTS lists(id {pk}, project_id BIGINT NOT NULL, name TEXT 
   position DOUBLE PRECISION NOT NULL DEFAULT 0, is_done INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS tasks(id {pk}, project_id BIGINT NOT NULL, list_id BIGINT NOT NULL, title TEXT NOT NULL,
   notes TEXT, pic_id BIGINT, due_ts BIGINT, position DOUBLE PRECISION NOT NULL DEFAULT 0, created_at BIGINT NOT NULL,
-  done_at BIGINT, created_by TEXT)
+  done_at BIGINT, created_by TEXT);
+CREATE TABLE IF NOT EXISTS notes(id {pk}, author TEXT, text TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL)
 """
 
 
@@ -83,7 +85,7 @@ def init():
         import tasks  # here, not at the top: tasks imports db
         tasks.two_lists(run)
         if DATABASE_URL:  # RLS with no policies: Supabase's public REST API can't touch these; our direct login still can
-            for t in ('watches', 'alerts', 'settings', 'outbox', 'people', 'projects', 'lists', 'tasks'):
+            for t in ('watches', 'alerts', 'settings', 'outbox', 'people', 'projects', 'lists', 'tasks', 'notes'):
                 run(f'ALTER TABLE {t} ENABLE ROW LEVEL SECURITY')
 
 

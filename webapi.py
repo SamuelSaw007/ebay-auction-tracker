@@ -146,6 +146,25 @@ WATCH_OPS = {
     'save_settings': save_settings,
     'test_message': lambda a: db.queue_test(),
 }
+# ---- notes: a group-chat style feed of notes and announcements (pinned ones show on top) ----
+def notes():
+    return db.q('SELECT * FROM (SELECT * FROM notes ORDER BY id DESC LIMIT 300) n ORDER BY id')  # shortcut: last 300 only
+
+
+def add_note(a):
+    text = _s(a.get('text'), 4000)
+    if not text:
+        return 'Write something first.'
+    return db.q('INSERT INTO notes(author, text, pinned, created_at) VALUES(?, ?, ?, ?) RETURNING id',
+                (_s(a.get('author'), 60) or None, text, int(bool(a.get('pinned'))), int(time.time())))[0]['id']
+
+
+NOTE_OPS = {
+    'notes_load': lambda a: None,
+    'add_note': add_note,
+    'pin_note': lambda a: db.q('UPDATE notes SET pinned=? WHERE id=?', (int(bool(a.get('pinned'))), int(a['id']))) and None,
+    'delete_note': lambda a: db.q('DELETE FROM notes WHERE id=?', (int(a['id']),)) and None,
+}
 READ_OPS = {  # read-only extras, returned as-is
     'calendar': lambda a: {'rows': db.auctions_between(int(a['start']), int(a['end']))},
     'alerts': lambda a: {'rows': db.alerts_view()},
@@ -178,7 +197,7 @@ def dispatch(body, now=None):
         return (200, {'token': tok}) if tok else (401, {'error': 'Wrong password.'})
     if not valid(body.get('token'), now):
         return 401, {'error': 'Please log in again.'}
-    fn = OPS.get(op) or WATCH_OPS.get(op) or READ_OPS.get(op)
+    fn = OPS.get(op) or WATCH_OPS.get(op) or READ_OPS.get(op) or NOTE_OPS.get(op)
     if not fn:
         return 400, {'error': f'Unknown action: {op}'}
     try:
@@ -189,6 +208,8 @@ def dispatch(body, now=None):
         return 400, {'error': res}
     if op in READ_OPS or op == 'preview':
         return 200, res
+    if op in NOTE_OPS:
+        return 200, {'id': res, 'notes': notes()}
     if op in WATCH_OPS:
         return 200, {'id': res, 'watch': watch_snapshot()}
     return 200, {'id': res, 'state': tasks.snapshot()}

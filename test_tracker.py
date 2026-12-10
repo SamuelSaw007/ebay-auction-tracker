@@ -486,7 +486,7 @@ class TaskBoard(unittest.TestCase):
     def setUp(self):
         db.init()
         with db.tx() as run:
-            for t in ('tasks', 'lists', 'projects', 'people'):
+            for t in ('tasks', 'lists', 'projects', 'people', 'notes'):
                 run(f'DELETE FROM {t}')
         self.pid = tasks.create_project('Shop launch')
         self.todo, self.done = [l['id'] for l in tasks.lists(self.pid)]
@@ -589,6 +589,14 @@ class TasksApi(unittest.TestCase):
         self.assertEqual(self.call('update_task', id=1, urgency=9)[1]['state']['tasks'][0]['urgency'], 3, 'clamped')
         self.assertEqual(self.call('add_list', project_id=self.pid, name='X')[0], 400, 'lists are fixed now')
 
+
+    def test_notes(self):
+        self.assertEqual(self.call('add_note', text='  ')[0], 400)
+        code, out = self.call('add_note', author='Sam', text=' Shop closed Friday ', pinned=True)
+        self.assertEqual((code, [(n['author'], n['text'], n['pinned']) for n in out['notes']]), (200, [('Sam', 'Shop closed Friday', 1)]))
+        self.call('add_note', text='hi')
+        self.assertEqual(self.call('pin_note', id=out['id'], pinned=False)[1]['notes'][0]['pinned'], 0)
+        self.assertEqual([n['text'] for n in self.call('delete_note', id=out['id'])[1]['notes']], ['hi'])
 
     def test_watch_ops(self):
         soon = int(time.time()) + 3600

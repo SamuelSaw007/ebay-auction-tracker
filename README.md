@@ -13,6 +13,9 @@ projects. Click a card to edit title, notes, PICs (several people allowed), urge
 it to another project. **All projects** shows progress, deadlines and every open task by date, most urgent first; filter
 by PIC. PICs come from **People** (button on the Tasks page). Code: `tasks.py` (data), `public/app.js` (UI, SortableJS for dragging).
 
+**Notes:** a group-chat style feed for notes and announcements. Pick who you're posting as; tick 📌 to pin an
+announcement to the top (or pin/unpin any message later). Refreshes every 20 s without touching what you're typing.
+
 **Daily digest:** every day at 8pm MYT the bot posts the auctions ending in the next 16 hours.
 
 **Max bid:** put an amount after an auction link, e.g. `https://ebay.us/m/abc, max 150 MYR` (also `150 myr`, `RM150`,

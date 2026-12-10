@@ -257,3 +257,30 @@ a { color: var(--link); }
 .avs .av { margin-left: -6px; border: 2px solid #2a1420; }
 .avs .av:first-child { margin-left: 0; }
 .cmeta .avs .av { margin-left: -6px; } .cmeta .avs .av:first-child { margin-left: 0; }
+
+/* notes: chat-style feed */
+.notes { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; height: calc(100vh - 110px); height: calc(100dvh - 110px); }
+#nlist { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.pinbox { background: rgba(217,154,43,.12); border: 1px solid rgba(217,154,43,.45); border-radius: var(--radius); padding: 8px 10px;
+  max-height: 34vh; overflow-y: auto; flex: none; }
+.pinbox summary { cursor: pointer; font-weight: 700; color: #f2c46b; }
+.feed { flex: 1; min-height: 120px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px 2px; }
+.note { display: flex; gap: 10px; align-items: flex-start; }
+.note .av { width: 32px; height: 32px; font-size: .75rem; margin-top: 2px; }
+.bubble { flex: 1; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 4px 14px 14px 14px; padding: 8px 12px; }
+.note.pinned .bubble { border-color: rgba(217,154,43,.6); }
+.pinbox .bubble { background: rgba(36,18,27,.6); }
+.nhead { display: flex; align-items: center; gap: 8px; font-size: .85rem; }
+.nhead small { color: var(--muted); }
+.nhead .iconbtn { opacity: 0; font-size: .9rem; }
+.note:hover .nhead .iconbtn, .nhead .iconbtn:focus-visible, .nhead .iconbtn.armed { opacity: 1; }
+@media (pointer: coarse) { .nhead .iconbtn { opacity: .6; } }
+.pintag { font-size: .72rem; color: #f2c46b; }
+.ntext { white-space: pre-wrap; word-break: break-word; margin-top: 3px; }
+.ncompose { flex: none; border-top: 1px solid var(--line); padding: 10px 0 calc(4px + env(safe-area-inset-bottom)); }
+.nrow { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+.nrow label { display: flex; align-items: center; gap: 6px; }
+.nrow select.input { width: auto; padding: 5px 8px; }
+.nrow textarea { flex: 1; resize: none; min-height: 0; }
+.ncompose .hint { margin: 0; }
+@media (pointer: coarse) { .ncompose .hint { display: none; } }

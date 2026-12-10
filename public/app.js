@@ -158,7 +158,7 @@ function logout(msg) {
 }
 
 // ---------- routing ----------
-const SECTIONS = [['watch', 'Watchlist', '#/'], ['calendar', 'Calendar', '#/calendar'], ['tasks', 'Tasks', '#/tasks'],
+const SECTIONS = [['watch', 'Watchlist', '#/'], ['calendar', 'Calendar', '#/calendar'], ['tasks', 'Tasks', '#/tasks'], ['notes', 'Notes', '#/notes'],
                   ['alerts', 'Alerts', '#/alerts'], ['settings', 'Settings', '#/settings']];
 function route() {
   const m = location.hash.match(/^#\/p\/(-?\d+)/);
@@ -644,6 +644,9 @@ async function loadEbay(sec) {
   if (sec === 'calendar') {
     const start = mondayOf(weekOff), j = await api('calendar', { start, end: start + 7 * 86400 });
     cal = { start, rows: j.rows };
+  } else if (sec === 'notes') {
+    NOTES = (await api('notes_load')).notes;
+    if ($('#nlist')) return paintNotes();  // already on screen: refresh the messages only
   } else if (sec === 'alerts') {
     alertRows = (await api('alerts')).rows;
   } else {
@@ -666,6 +669,7 @@ function ebayHtml(sec) {
   if (sec === 'calendar') return calendarHtml();
   if (sec === 'alerts') return alertsHtml();
   if (sec === 'settings') return settingsHtml();
+  if (sec === 'notes') return notesHtml();
   return watchHtml();
 }
 
@@ -761,6 +765,7 @@ function settingsHtml() {
 }
 
 function mountEbay(sec) {
+  if (sec === 'notes') return mountNotes();
   if (sec === 'watch') {
     const form = $('#addw');
     form.onsubmit = async e => {
@@ -834,6 +839,88 @@ function tickClock() {
 }
 setInterval(tickClock, 1000);
 
+// ---------- notes: group-chat style notes and announcements ----------
+let NOTES = null, noteDraft = '', notePin = false;
+let noteAs = store('get', 'notes_as') || '';
+const linkify = t => esc(t).replace(/https?:\/\/[^\s<]+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+function noteTime(ts) {
+  const p = mytParts(ts), d = dayNo(ts) - dayNo(now());
+  return `${d === 0 ? 'Today' : d === -1 ? 'Yesterday' : `${WD[p.wd]} ${p.d} ${MON[p.m]}`} ${pad(p.H)}:${pad(p.M)}`;
+}
+function noteHtml(n) {
+  const who = n.author || 'Someone';
+  return `<div class="note ${n.pinned ? 'pinned' : ''}" data-note="${n.id}">
+    <span class="av" style="background:${avatarColor(who)}">${esc(initials(who))}</span>
+    <div class="bubble"><div class="nhead"><b>${esc(who)}</b><small>${noteTime(n.created_at)}</small>${n.pinned ? '<span class="pintag">📌 Pinned</span>' : ''}
+      <span class="spacer"></span>
+      <button class="iconbtn" data-pin="${n.id}" type="button" title="${n.pinned ? 'Unpin' : 'Pin to top'}" aria-label="${n.pinned ? 'Unpin' : 'Pin'}">📌</button>
+      <button class="iconbtn" data-delnote="${n.id}" type="button" title="Delete" aria-label="Delete note">🗑</button></div>
+      <div class="ntext">${linkify(n.text)}</div></div></div>`;
+}
+function noteListHtml() {
+  const pinned = NOTES.filter(n => n.pinned).reverse();  // newest pinned first
+  return `${pinned.length ? `<details class="pinbox" open><summary>📌 Pinned announcements (${pinned.length})</summary>${pinned.map(noteHtml).join('')}</details>` : ''}
+    <div class="feed" id="feed">${NOTES.map(noteHtml).join('') || '<div class="empty">No notes yet. Post the first one below.</div>'}</div>`;
+}
+function notesHtml() {
+  if (!NOTES) return '<div class="boot">Loading…</div>';
+  const ppl = S.people.filter(x => x.active);
+  return `<div class="notes"><div id="nlist">${noteListHtml()}</div>
+    <form class="ncompose" id="ncompose">
+      <div class="nrow"><label class="small">Posting as
+        <select class="input" name="as">${ppl.length ? '' : '<option value="">Someone</option>'}${ppl.map(x => `<option ${x.name === noteAs ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+        <label class="small pincheck"><input type="checkbox" name="pin" ${notePin ? 'checked' : ''}> 📌 Pin as announcement</label></div>
+      <div class="nrow"><textarea class="input" name="text" rows="2" maxlength="4000" placeholder="Write a note or announcement…" aria-label="Message"></textarea>
+        <button class="btn primary" type="submit">Send</button></div>
+      <p class="small hint">Enter to send · Shift+Enter for a new line</p>
+    </form></div>`;
+}
+async function ncall(op, args, apply) {
+  apply?.(); paintNotes();
+  pending++; setSaving();
+  try { NOTES = (await api(op, args)).notes; return true; }
+  catch (e) { toast(e.message, true); await loadEbay('notes').catch(() => {}); return false; }
+  finally { pending--; setSaving(); paintNotes(); }
+}
+// Refresh only the messages, never the typing box (a re-render would close the phone keyboard mid-sentence).
+function paintNotes() {
+  const box = $('#nlist');
+  if (!box || !NOTES) return;
+  const old = $('#feed'), atBottom = !old || old.scrollHeight - old.scrollTop - old.clientHeight < 80;
+  const keep = old?.scrollTop;
+  box.innerHTML = noteListHtml();
+  const feed = $('#feed');
+  feed.scrollTop = atBottom ? feed.scrollHeight : keep;
+  box.querySelectorAll('[data-pin]').forEach(b => b.onclick = () => {
+    const n = NOTES.find(x => x.id === +b.dataset.pin), v = n.pinned ? 0 : 1;
+    ncall('pin_note', { id: n.id, pinned: v }, () => { n.pinned = v; });
+  });
+  box.querySelectorAll('[data-delnote]').forEach(b => armedConfirm(b, '✓?', () =>
+    ncall('delete_note', { id: +b.dataset.delnote }, () => { NOTES = NOTES.filter(x => x.id !== +b.dataset.delnote); })));
+}
+function mountNotes() {
+  const f = $('#ncompose');
+  if (!f) return;
+  paintNotes();
+  $('#feed').scrollTop = $('#feed').scrollHeight;
+  f.text.value = noteDraft;
+  f.text.oninput = () => { noteDraft = f.text.value; };
+  f.as.onchange = () => { noteAs = f.as.value; store('set', 'notes_as', noteAs); };
+  if (!noteAs && f.as.value) noteAs = f.as.value;
+  f.pin.onchange = () => { notePin = f.pin.checked; };
+  f.text.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); f.requestSubmit(); } };
+  f.onsubmit = e => {
+    e.preventDefault();
+    const text = f.text.value.trim();
+    if (!text) return;
+    const n = { id: tempSeq--, author: f.as.value || null, text, pinned: notePin ? 1 : 0, created_at: now() };
+    noteDraft = ''; notePin = false;
+    f.text.value = ''; f.pin.checked = false;
+    ncall('add_note', { author: n.author, text, pinned: n.pinned }, () => NOTES.push(n));
+  };
+  if (!document.querySelector('.overlay') && matchMedia('(pointer: fine)').matches) f.text.focus();
+}
+
 // ---------- login ----------
 function renderLogin(err = '') {
   app.innerHTML = `<form class="login" autocomplete="on">
@@ -860,7 +947,7 @@ function renderLogin(err = '') {
 
 async function start() {
   app.innerHTML = '<div class="boot">Loading…</div>';
-  try { S = (await api('load')).state; await loadEbay('watch'); render(); if (['calendar', 'alerts'].includes(route().sec)) await loadEbay(route().sec); } catch (e) { if (token) app.innerHTML = `<div class="boot">Couldn't load: ${esc(e.message)}. <a href="" style="color:var(--link)">Retry</a></div>`; }
+  try { S = (await api('load')).state; await loadEbay('watch'); render(); if (['calendar', 'alerts', 'notes'].includes(route().sec)) await loadEbay(route().sec); } catch (e) { if (token) app.innerHTML = `<div class="boot">Couldn't load: ${esc(e.message)}. <a href="" style="color:var(--link)">Retry</a></div>`; }
 }
 
 // keep in sync with other people's edits: poll while visible, and on returning to the tab
