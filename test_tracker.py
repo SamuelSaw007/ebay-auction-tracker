@@ -630,7 +630,7 @@ class TrelloReminders(unittest.TestCase):
     DUE = 1_800_000_000
 
     def card(self, cid='c1', due=None, **kw):
-        return {'id': cid, 'name': 'Ship <order>', 'shortUrl': 'https://trello.com/c/x', 'board': 'Ops',
+        return {'id': cid, 'name': 'Ship <order>', 'shortUrl': 'https://trello.com/c/x', 'list': 'To <do>',
                 'due_ts': due or self.DUE, 'members': [{'username': 'SamS', 'fullName': 'Sam Saw'}], **kw}
 
     def kinds(self, now, sent=(), cards=None):
@@ -649,9 +649,10 @@ class TrelloReminders(unittest.TestCase):
 
     def test_text_and_mentions(self):
         text = trello.due_messages([self.card()], [60], self.DUE - 3600, set(), {'sams': 'sam_tg'})[0][3]
-        self.assertIn('due in 1 hour', text)
-        self.assertIn('Ship &lt;order&gt;', text)
-        self.assertIn('PIC: @sam_tg', text)
+        self.assertEqual(text, '⏰ <b>Trello: Deadline Coming Up</b>\nList: To &lt;do&gt;\n'
+                               'Task: <a href="https://trello.com/c/x">Ship &lt;order&gt;</a>\n'
+                               'Due Date: Fri 15 Jan 2027, 16:00\nPIC: @sam_tg')
+        self.assertIn('PIC: None', trello.card_text(self.card(members=[]), '', {}))
         self.assertEqual(trello.mentions_map('SamS = @sam_tg, bad, ravi=ravi_k'), {'sams': 'sam_tg', 'ravi': 'ravi_k'})
         self.assertEqual(trello.due_ts('2027-01-15T08:00:00.000Z'), 1_800_000_000)
 
@@ -673,6 +674,7 @@ class TrelloReminders(unittest.TestCase):
             trello.check(due - 3500, sent.append)
         self.assertEqual(len(sent), 1, 'one reminder; the card in the Done list and the other board are skipped')
         self.assertIn('Pay rent', sent[0])
+        self.assertIn('List: To do', sent[0])
         self.assertTrue(db.setting('trello_status').startswith('ok · 1 board'))
 
 

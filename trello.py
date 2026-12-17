@@ -41,47 +41,39 @@ def fetch_cards(wanted):
     boards = [b for b in boards if not pick or b['name'].lower() in pick or b['id'].lower() in pick]
     cards = []
     for b in boards:
-        done_lists = {l['id'] for l in get(f"/boards/{b['id']}/lists", fields='name') if 'done' in l['name'].lower()}
+        lists = {l['id']: l['name'] for l in get(f"/boards/{b['id']}/lists", fields='name')}
         for c in get(f"/boards/{b['id']}/cards", fields='name,due,dueComplete,shortUrl,idList',
                      members='true', member_fields='username,fullName'):
-            if c.get('due') and not c.get('dueComplete') and c['idList'] not in done_lists:
-                cards.append({**c, 'board': b['name'], 'due_ts': due_ts(c['due'])})
+            # a card in an archived list isn't in `lists`; it still reminds, as before
+            name = lists.get(c['idList'], '(archived list)')
+            if c.get('due') and not c.get('dueComplete') and 'done' not in name.lower():
+                cards.append({**c, 'list': name, 'due_ts': due_ts(c['due'])})
     return cards, len(boards)
 
 
-def in_words(secs):
-    m = max(1, round(secs / 60))
-    if m >= 1440 - 30:
-        d = round(m / 1440)
-        return f'{d} day{"s" if d > 1 else ""}'
-    if m >= 60:
-        h = round(m / 60)
-        return f'{h} hour{"s" if h > 1 else ""}'
-    return f'{m} min'
-
-
 def card_text(c, head, tg):
-    who = ' '.join('@' + tg[m['username'].lower()] if m['username'].lower() in tg else html.escape(m['fullName'])
-                   for m in c.get('members', []))
-    return (f"{head}\n<b><a href=\"{html.escape(c['shortUrl'])}\">{html.escape(c['name'])}</a></b>\n"
-            f"{html.escape(c['board'])} · due {datetime.fromtimestamp(c['due_ts'], db.KL):%a %d %b, %H:%M}"
-            + (f'\nPIC: {who}' if who else ''))
+    who = ', '.join('@' + tg[m['username'].lower()] if m['username'].lower() in tg else html.escape(m['fullName'])
+                    for m in c.get('members', []))
+    return (f"{head}\nList: {html.escape(c['list'])}\n"
+            f"Task: <a href=\"{html.escape(c['shortUrl'])}\">{html.escape(c['name'])}</a>\n"
+            f"Due Date: {datetime.fromtimestamp(c['due_ts'], db.KL):%a %d %b %Y, %H:%M}\n"
+            f"PIC: {who or 'None'}")
 
 
 def due_messages(cards, offsets, now, sent, tg):
     """-> [(card_id, due_ts, kind, text)] still to send. Per card only the nearest reminder goes out, so a card
-    added 30 min before its due time gets one "due in 30 min", not a 1-day one too. `sent` = {(card, due, kind)}."""
+    added 30 min before its due time gets one message, not a 1-day one too. `sent` = {(card, due, kind)}."""
     out = []
     for c in cards:
         due, cid = c['due_ts'], c['id']
         if now >= due:
             if now - due < OVERDUE_FOR and (cid, due, 'due') not in sent:
-                out.append((cid, due, 'due', card_text(c, '🔔 <b>Trello: due now</b>', tg)))
+                out.append((cid, due, 'due', card_text(c, '🔔 <b>Trello: Due Now</b>', tg)))
             continue
         hit = [o for o in offsets if now >= due - o * 60 - 30]  # 30 s early rather than a minute late
         o = min(hit, default=None)
         if o is not None and (cid, due, f'{o}m') not in sent:
-            out.append((cid, due, f'{o}m', card_text(c, f'⏰ <b>Trello: due in {in_words(due - now)}</b>', tg)))
+            out.append((cid, due, f'{o}m', card_text(c, '⏰ <b>Trello: Deadline Coming Up</b>', tg)))
     return out
 
 
