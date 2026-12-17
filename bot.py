@@ -274,11 +274,13 @@ def digest(now, send=send):
         return
     db.set_setting('digest_day', t.date().isoformat())  # one digest only, even if the send fails
     rows = [w for w in db.auctions_between(now, now + DIGEST_SPAN, now) if w['active']]
+    if not rows:
+        return
     send(f'🗓 <b>Auctions ending in the next 16 hours ({len(rows)})</b>\n\n' + '\n\n'.join(
         f"• <b>{datetime.fromtimestamp(w['end_ts'], db.KL):%a %H:%M}</b> ({db.left(w['end_ts'], now)} left)"
         f" <a href=\"{html.escape(w['url'])}\">{html.escape(w['title'])}</a>\n  {html.escape(str(w['price']))}"
         f" ({w['bids']} bids)" + (f" · max {max_label(w)}{' ⚠️' if over_max(w) else ''}" if w['max_bid'] else '')
-        for w in rows) if rows else '🗓 No auctions ending in the next 16 hours.')
+        for w in rows))
 
 
 def add_from_text(text, who, now):

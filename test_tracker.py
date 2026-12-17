@@ -348,8 +348,7 @@ class StateMachine(unittest.TestCase):
         d(eight_pm + 90)
         self.assertEqual(len(self.sent), 1, 'once per day')
         d(eight_pm + 86400 + 30)                           # next day, nothing left in the window
-        self.assertEqual(len(self.sent), 2)
-        self.assertIn('No auctions', self.sent[1][0])
+        self.assertEqual(len(self.sent), 1, 'no auctions, no message')
 
     def test_calendar_query(self):
         T = END - 3 * 86400
@@ -655,6 +654,26 @@ class TrelloReminders(unittest.TestCase):
         self.assertIn('PIC: None', trello.card_text(self.card(members=[]), '', {}))
         self.assertEqual(trello.mentions_map('SamS = @sam_tg, bad, ravi=ravi_k'), {'sams': 'sam_tg', 'ravi': 'ravi_k'})
         self.assertEqual(trello.due_ts('2027-01-15T08:00:00.000Z'), 1_800_000_000)
+
+    def test_morning_summary(self):
+        db.init()
+        db.set_setting('trello_digest_day', '')
+        eight = 1_800_007_200 - (1_800_007_200 + 8 * 3600) % 86400 + 8 * 3600  # 08:00 MYT on some day
+        H, sent = 3600, []
+        run = lambda t, cards: trello.morning_summary(cards, t, sent.append, {})
+        cards = [self.card('late', eight + 73 * H, name='Too far'), self.card('b', eight + 71 * H, name='Second'),
+                 self.card('a', eight + 2 * H, name='First'), self.card('old', eight - H, name='Overdue')]
+        run(eight - 60, cards)
+        self.assertEqual(sent, [], '07:59: not yet')
+        run(eight + 30, cards)
+        run(eight + 90, cards)
+        self.assertEqual(len(sent), 1, 'once per day')
+        self.assertIn('Next 3 Days (2)', sent[0])
+        self.assertLess(sent[0].index('First'), sent[0].index('Second'))
+        self.assertNotIn('Too far', sent[0])
+        self.assertNotIn('Overdue', sent[0])
+        run(eight + 86400 + 30, [cards[0] | {'due_ts': eight + 10 * 86400}])
+        self.assertEqual(len(sent), 1, 'nothing due soon, no message')
 
     def test_check_end_to_end(self):
         db.init()

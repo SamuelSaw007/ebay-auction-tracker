@@ -21,7 +21,8 @@ by default 1 day and 1 hour before plus a "due now" message; card members can be
 and cards in a list whose name contains "done". Needs `TRELLO_KEY` + `TRELLO_TOKEN`; boards, times and mentions are
 set in the web app's **Settings**, which also shows the last check's status.
 
-**Daily digest:** every day at 8pm MYT the bot posts the auctions ending in the next 16 hours.
+**Daily digests:** at 8am MYT the bot posts Trello cards due in the next 3 days; at 8pm MYT, the auctions ending in the
+next 16 hours. Neither sends anything when there is nothing to list.
 
 **Max bid:** put an amount after an auction link, e.g. `https://ebay.us/m/abc, max 150 MYR` (also `150 myr`, `RM150`,
 `max: 150MYR`, `£80`, `S$200`; a bare `$` asks which dollar; no currency = the listing's), or fill it in on the preview card. A max in another

@@ -6,6 +6,7 @@ import requests
 import db
 
 API = 'https://api.trello.com/1'
+SUMMARY_HOUR, SUMMARY_SPAN = 8, 3 * 86400  # 8am MYT: cards due in the next 3 days
 OVERDUE_FOR = 6 * 3600  # the "due now" message only goes out within 6 h of the due time (no flood of old cards)
 
 
@@ -77,6 +78,20 @@ def due_messages(cards, offsets, now, sent, tg):
     return out
 
 
+def morning_summary(cards, now, send, tg):
+    """Once a day in the 8am MYT hour: cards due within 3 days, soonest first. Nothing due = no message."""
+    t = datetime.fromtimestamp(now, db.KL)
+    if t.hour != SUMMARY_HOUR or db.setting('trello_digest_day') == t.date().isoformat():
+        return
+    db.set_setting('trello_digest_day', t.date().isoformat())  # one summary only, even if the send fails
+    soon = sorted((c for c in cards if now < c['due_ts'] <= now + SUMMARY_SPAN), key=lambda c: c['due_ts'])
+    if soon:
+        # shortcut: lists 20 cards (Telegram caps a message at 4096 chars), split into several messages if that's ever hit
+        more = f'\n\n+{len(soon) - 20} more in Trello' if len(soon) > 20 else ''
+        send(f'☀️ <b>Trello: Tasks Due in the Next 3 Days ({len(soon)})</b>\n\n' + '\n\n'.join(
+            card_text(c, f"<b>{db.left(c['due_ts'], now)} left</b>", tg) for c in soon[:20]) + more)
+
+
 def check(now, send):
     """One pass. Records what was sent so each reminder goes out once per due date (a new due date re-arms it)."""
     if not enabled():
@@ -85,7 +100,9 @@ def check(now, send):
         cards, nboards = fetch_cards((db.setting('trello_boards') or '').split(','))
         offsets = db.parse_offsets(db.setting('trello_offsets'), allow_empty=True)
         sent = {(r['card_id'], r['due_ts'], r['kind']) for r in db.q('SELECT card_id, due_ts, kind FROM trello_sent')}
-        for cid, due, kind, text in due_messages(cards, offsets, now, sent, mentions_map(db.setting('trello_mentions'))):
+        tg = mentions_map(db.setting('trello_mentions'))
+        morning_summary(cards, now, send, tg)
+        for cid, due, kind, text in due_messages(cards, offsets, now, sent, tg):
             send(text)
             # mark the larger (skipped) offsets too, so they never fire for this due date
             for k in [kind] + [f'{o}m' for o in offsets if kind != 'due' and o > int(kind[:-1])]:
