@@ -30,6 +30,12 @@ currency is converted once to the listing's currency at the ECB daily rate (fran
 message when the bid passes it, and the watch is removed once the bid is 20% over it. Re-paste a watched link with a
 new amount to change it.
 
+**Notification currency:** put just a currency code after a link, e.g. `https://ebay.us/m/abc USD` (also `, usd`,
+`RM`; a bare `$` asks which dollar). That watch's Telegram messages (reminders, over-max and removal notices, price
+drops, `/list`, the 8pm digest) then show prices in that currency at the current ECB rate, with eBay's price in
+brackets, e.g. `225.00 MYR (50.00 USD)`. It adds the watch if it isn't watched yet; re-paste with another code to
+change it, or with the listing's own currency to go back. Stored per watch in `watches.show_cur`.
+
 | Piece | Where it runs | What it does |
 |---|---|---|
 | `public/` + `api/app.py` | Vercel | The web app: watchlist, calendar, tasks, reminder status, settings. Never sends Telegram messages. |

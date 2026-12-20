@@ -78,6 +78,7 @@ def init():
                                 ('watches', 'max_bid', 'DOUBLE PRECISION'),
                                 ('watches', 'max_state', 'INTEGER NOT NULL DEFAULT 0'),  # 1 = "over max" sent
                                 ('watches', 'max_input', 'TEXT'),  # the max as typed, if not in the listing's currency
+                                ('watches', 'show_cur', 'TEXT'),  # notify in this currency (NULL = the listing's)
                                 ('tasks', 'urgency', 'INTEGER NOT NULL DEFAULT 0'),  # 0 none, 1 low, 2 medium, 3 high
                                 ('tasks', 'pics', 'TEXT'), ('projects', 'pics', 'TEXT'),
                                 ('notes', 'edited_at', 'BIGINT')):  # several PICs: "3,5" (was pic_id)

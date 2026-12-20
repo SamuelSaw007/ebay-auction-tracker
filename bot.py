@@ -48,7 +48,7 @@ def alert_text(w, offset_min, now=None, acked_by=None, needs_ack=False):
     head = ('🚨 <b>1 minute left!</b>' if offset_min <= 1 else
             f"⏰ <b>{offset_min}m reminder</b>" + (' · tap ✅ to stop the repeats' if needs_ack else ''))
     t = (f"{head}\n{html.escape(w['title'])}\n"
-         f"Current bid: <b>{html.escape(str(w['price']))}</b> ({w['bids']} bids)\n"
+         f"Current bid: <b>{shown_price(w)}</b> ({w['bids']} bids)\n"
          + (f"Your max: <b>{max_label(w)}</b>{' ⚠️ exceeded' if over_max(w) else ''}\n"
             if w.get('max_bid') else '') +
          f"Ends: {db.fmt_kl(w['end_ts'])} ({db.left(w['end_ts'], now)} left)\n{html.escape(w['url'])}")
@@ -61,8 +61,42 @@ def money(value, like_price):
     return f"{value:,.2f}{' ' + cur[0] if cur else ''}"
 
 
+_rates = {}  # (from, to) -> (fetched_at, rate)
+
+
+def rate(frm, to):
+    """ECB rate, cached for an hour so a /list of many watches makes one lookup per currency pair."""
+    hit = _rates.get((frm, to))
+    if not hit or time.time() - hit[0] > 3600:
+        hit = _rates[(frm, to)] = (time.time(), ebay.convert(1, frm, to))
+    return hit[1]
+
+
+def shown(w, value, price=None):
+    """An amount in the listing's currency, as this watch wants it shown: in its chosen currency (show_cur) with the
+    listing's in brackets, e.g. '201.83 MYR (45.00 USD)'. Falls back to the listing's currency if conversion fails."""
+    price = price or w['price']
+    native, frm, to = money(value, price), ebay.currency(price), w.get('show_cur')
+    if not to or not frm or to == frm:
+        return native
+    try:
+        return f'{value * rate(frm, to):,.2f} {to} ({native})'
+    except ValueError as e:
+        log.warning('show %s in %s failed: %s', frm, to, e)
+        return native
+
+
+def shown_price(w, price=None):
+    """A price string like '45.00 USD' in the watch's chosen currency; HTML-escaped."""
+    price = str(price or w['price'])
+    v = ebay.price_value(price)
+    return html.escape(price if v is None else shown(w, v, price))
+
+
 def max_label(w):
-    """'36.39 USD' or, when typed in another currency, '36.39 USD (150.00 MYR)'."""
+    """'36.39 USD' or, when typed in another currency, '36.39 USD (150.00 MYR)'; in show_cur when one is set."""
+    if w.get('show_cur'):
+        return html.escape(shown(w, w['max_bid']))
     return money(w['max_bid'], w['price']) + (f" ({html.escape(w['max_input'])})" if w.get('max_input') else '')
 
 
@@ -82,6 +116,12 @@ MAX_RE = re.compile(r'(?<![\w.,])(?:(?P<pre>[a-z]{1,3}\$|[a-z]{2,3}|[$£€¥])\
 def cur_code(token):
     t = (token or '').upper()
     return CUR_ALIAS.get(t) or (t if len(t) == 3 and t.isalpha() and t not in NOT_CUR else None)
+
+
+def parse_show_cur(text):
+    """'<link> USD' / '<link>, usd' (a currency code and nothing else) -> 'USD'; '$' if just a bare $; else None."""
+    rest = re.sub(r'\S*(?:/|ebay\.)\S*', ' ', text).strip(' \t\n,.;:')
+    return cur_code(rest) if rest and ' ' not in rest else None
 
 
 def parse_max(text):
@@ -112,13 +152,13 @@ def apply_max(w, now, send=send):
     link = f"{html.escape(w['title'])}\n{html.escape(w['url'])}"
     if p >= m * OVER:
         db.deactivate(w['id'])  # one message only, even if the send fails
-        send(f"🗑 <b>Removed</b>: bid {html.escape(w['price'])} is {p / m - 1:.0%} over your max {max_label(w)}"
+        send(f"🗑 <b>Removed</b>: bid {shown_price(w)} is {p / m - 1:.0%} over your max {max_label(w)}"
              f" (limit +{OVER - 1:.0%})\n{link}")
         return None
     if p > m and not w['max_state']:
         db.q('UPDATE watches SET max_state=1 WHERE id=?', (w['id'],))
-        send(f"⚠️ <b>Over your max bid</b>: {html.escape(w['price'])} &gt; {max_label(w)}\n"
-             f"It will be removed automatically at {money(m * OVER, w['price'])} (+{OVER - 1:.0%}).\n{link}")
+        send(f"⚠️ <b>Over your max bid</b>: {shown_price(w)} &gt; {max_label(w)}\n"
+             f"It will be removed automatically at {html.escape(shown(w, m * OVER))} (+{OVER - 1:.0%}).\n{link}")
     return w
 
 
@@ -208,12 +248,12 @@ def check_bins(now, send=send, fetch=fetch_watch):
                 if it:
                     db.update_watch(w['id'], it, int(now))
                 db.deactivate(w['id'])  # one message only, even if the send fails
-                send(f"🛑 <b>Sold or ended</b> (last price {html.escape(str((it or w)['price']))})\n{link}")
+                send(f"🛑 <b>Sold or ended</b> (last price {shown_price(w, (it or w)['price'])})\n{link}")
                 continue
             db.update_watch(w['id'], it, int(now))
             old, new = ebay.price_value(w['price']), ebay.price_value(it['price'])
             if old and new is not None and new < old:
-                send(f"📉 <b>Price drop</b>: {html.escape(w['price'])} → <b>{html.escape(it['price'])}</b>"
+                send(f"📉 <b>Price drop</b>: {shown_price(w)} → <b>{shown_price(w, it['price'])}</b>"
                      f" (−{(old - new) / old:.0%})\n{link}")
         except Exception as e:
             log.warning('Buy It Now notify %s failed: %s', w['item_id'], e)
@@ -258,10 +298,10 @@ def list_text(now):
     if not rows:
         return 'No active watches. Paste an eBay link to add one.'
     return '\n\n'.join(f"• <a href=\"{html.escape(w['url'])}\">{html.escape(w['title'])}</a>\n  " +
-                       (f"{html.escape(str(w['price']))} ({w['bids']} bids)"
+                       (f"{shown_price(w)} ({w['bids']} bids)"
                         + (f" · max {max_label(w)}{' ⚠️' if over_max(w) else ''}" if w['max_bid'] else '') +
                         f" — ends {db.fmt_kl(w['end_ts'])} ({db.left(w['end_ts'], now)} left)" if w['auction'] else
-                        f"Buy It Now {html.escape(str(w['price']))}") for w in rows)
+                        f"Buy It Now {shown_price(w)}") for w in rows)
 
 
 DIGEST_HOUR, DIGEST_SPAN = 20, 16 * 3600  # 8pm MYT: auctions ending in the next 16 h
@@ -278,7 +318,7 @@ def digest(now, send=send):
         return
     send(f'🗓 <b>Auctions ending in the next 16 hours ({len(rows)})</b>\n\n' + '\n\n'.join(
         f"• <b>{datetime.fromtimestamp(w['end_ts'], db.KL):%a %H:%M}</b> ({db.left(w['end_ts'], now)} left)"
-        f" <a href=\"{html.escape(w['url'])}\">{html.escape(w['title'])}</a>\n  {html.escape(str(w['price']))}"
+        f" <a href=\"{html.escape(w['url'])}\">{html.escape(w['title'])}</a>\n  {shown_price(w)}"
         f" ({w['bids']} bids)" + (f" · max {max_label(w)}{' ⚠️' if over_max(w) else ''}" if w['max_bid'] else '')
         for w in rows))
 
@@ -293,6 +333,9 @@ def add_from_text(text, who, now):
     err = ebay.problem(it, now)
     if err:
         return err
+    show = parse_show_cur(text)
+    if show:
+        return set_show_cur(it, show, who, now)
     got = parse_max(text) if it['auction'] else None  # max bid only applies to auctions
     mx = typed = None
     if got and got[0] > 0:
@@ -323,6 +366,29 @@ def add_from_text(text, who, now):
             (f"Max bid: <b>{label()}</b> (warned when passed, removed at {money(mx * OVER, it['price'])})\n"
              if mx else '') +
             f"Ends: {db.fmt_kl(it['end_ts'])} ({db.left(it['end_ts'], now)} left)\nReminders: {db.setting('offsets')} min before end")
+
+
+def set_show_cur(it, cur, who, now):
+    """'<link> USD': notifications for this watch show prices in USD (adds the watch first if it isn't watched)."""
+    if cur == '$':  # USD, SGD and AUD are all "$", so don't guess
+        return 'Which dollar? Use a currency code, e.g. <code>link USD</code> (or SGD, AUD). Nothing was changed.'
+    lcur = ebay.currency(it['price'])
+    try:
+        if lcur and cur != lcur:
+            ebay.convert(1, lcur, cur)  # unknown codes fail here, not in every later notification
+    except ValueError as e:
+        return f'Not changed: {html.escape(str(e))}'
+    new = db.add_watch(it, who, now)
+    wid = new or next(iter(db.q('SELECT id FROM watches WHERE item_id=? AND active=1', (it['item_id'],))), {}).get('id')
+    if not wid:
+        return 'Already on the watchlist.'
+    db.q('UPDATE watches SET show_cur=? WHERE id=?', (None if cur == lcur else cur, wid))
+    w = db.watch(wid)
+    return ((f"👀 Watching: {html.escape(it['title'])}\n" if new else f"{html.escape(it['title'])}\n") +
+            f"{'Current bid' if it['auction'] else 'Price'}: {shown_price(w)}\n"
+            f"Notifications for this watch now show prices in <b>{cur}</b>"
+            + (' (the listing\'s own currency)' if cur == lcur else ' (eBay price in brackets)') + '.'
+            + (f"\nEnds: {db.fmt_kl(it['end_ts'])} ({db.left(it['end_ts'], now)} left)" if new and it['auction'] else ''))
 
 
 def remove_menu(chat):
@@ -407,7 +473,9 @@ def handle(u, now):
     cmd = text.split()[0].split('@')[0].lower()
     if cmd == '/start':
         return send(f'Hi! Paste an eBay link (auction or Buy It Now) to watch it. Put an amount after an auction link'
-                    f' (e.g. <code>link, max 150 MYR</code>; no currency = the listing\'s) to set your max bid.\n/list — active watches\n'
+                    f' (e.g. <code>link, max 150 MYR</code>; no currency = the listing\'s) to set your max bid.'
+                    f' Put just a currency code after a link (e.g. <code>link USD</code>) to get that watch\'s'
+                    f' notifications in that currency.\n/list — active watches\n'
                     f'/remove — remove a watch (or /remove &lt;link&gt;)\n/ack — acknowledge all alerts\n\n'
                     f'This chat ID is <code>{chat}</code> — put it in the web app Settings page.', chat=chat)
     if allowed and chat != allowed:

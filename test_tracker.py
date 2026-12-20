@@ -295,6 +295,37 @@ class StateMachine(unittest.TestCase):
         self.assertIn('Your max: <b>40.00 USD</b> ⚠️ exceeded', bot.alert_text(w, 15, END - 900))
         self.assertNotIn('Your max', bot.alert_text(db.watch(db.add_watch(item('2' * 12), 'test', END - 3600)), 15))
 
+    def test_show_currency(self):
+        L = 'https://ebay.us/m/abc'
+        for text, want in {f'{L} USD': 'USD', f'{L}, myr': 'MYR', f'{L} RM': 'MYR', f'usd {L}': 'USD', f'{L} $': '$',
+                           f'{L}': None, f'{L} 150': None, f'{L} max 150 MYR': None, f'{L} pls': None}.items():
+            self.assertEqual(bot.parse_show_cur(text), want, text)
+        bot._rates.clear()
+        with mock.patch.object(ebay, 'lookup', return_value=item()), \
+                mock.patch.object(ebay, 'convert', return_value=4.5) as cv:  # 1 USD = 4.5 MYR
+            self.assertIn('Which dollar?', bot.add_from_text(f'{L} $', 'Sam', END - 3600))
+            self.assertFalse(db.is_watched(item()['item_id']), 'bare $ changes nothing')
+            r = bot.add_from_text(f'{L}, myr', 'Sam', END - 3600)
+            self.assertIn('Watching', r)
+            self.assertIn('225.00 MYR (50.00 USD)', r)
+            w = db.q('SELECT * FROM watches')[0]
+            self.assertEqual(w['show_cur'], 'MYR')
+            self.assertIn('Current bid: <b>225.00 MYR (50.00 USD)</b>', bot.alert_text(w, 15, END - 900))
+            self.assertIn('225.00 MYR (50.00 USD)', bot.list_text(END - 900))
+            bot.add_from_text(f'{L} 60', 'Sam', END - 3600)  # max-bid parsing still works on a watched link
+            self.assertIn('Your max: <b>270.00 MYR (60.00 USD)</b>', bot.alert_text(db.watch(w['id']), 15, END - 900))
+            self.assertEqual(cv.call_count, 2, 'rate looked up once (check) + once (cached after)')
+            self.assertIn('prices in <b>USD</b>', bot.add_from_text(f'{L} USD', 'Sam', END - 3600))
+            self.assertIsNone(db.watch(w['id'])['show_cur'], "the listing's own currency = back to normal")
+            self.assertIn('Current bid: <b>50.00 USD</b>', bot.alert_text(db.watch(w['id']), 15, END - 900))
+        with mock.patch.object(ebay, 'lookup', return_value=item()), \
+                mock.patch.object(ebay, 'convert', side_effect=ValueError('Unknown or unsupported currency: XYZ.')):
+            self.assertIn('Not changed', bot.add_from_text(f'{L} xyz', 'Sam', END - 3600))
+            db.q("UPDATE watches SET show_cur='EUR'")
+            bot._rates.clear()
+            self.assertIn('Current bid: <b>50.00 USD</b>', bot.alert_text(db.watch(w['id']), 15, END - 900),
+                          'a failed rate lookup never blocks a reminder')
+
     def test_intake_sets_and_updates_max(self):
         with mock.patch.object(ebay, 'lookup', return_value=item()):
             r = bot.add_from_text('https://ebay.us/m/x 45', 'Sam', END - 3600)
