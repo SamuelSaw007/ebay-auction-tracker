@@ -143,6 +143,25 @@ def to_listing_currency(amount, cur, price):
     return amount, None
 
 
+def refresh(w, it, now):
+    """Store a fresh fetch. If the listing's currency changed (e.g. a watch saved in the eBay site's currency before
+    prices switched to the seller's own), carry the max bid over to the new currency first so no alert misfires:
+    re-derived from what was typed when we have it, else converted at the ECB rate. A display currency equal to the
+    new one is cleared (it's the default now). Raises ValueError, storing nothing, if the max can't be converted."""
+    old, new = ebay.currency(w['price']), ebay.currency(it['price'])
+    if old and new and old != new:
+        if w.get('max_bid'):
+            typed = re.fullmatch(r'([\d,]+(?:\.\d+)?) ([A-Z]{3})', w.get('max_input') or '')
+            amount, cur = (float(typed[1].replace(',', '')), typed[2]) if typed else (w['max_bid'], old)
+            mx, label = to_listing_currency(amount, cur, it['price'])
+            db.q('UPDATE watches SET max_bid=?, max_input=? WHERE id=?', (mx, label, w['id']))
+        if w.get('show_cur') == new:
+            db.q('UPDATE watches SET show_cur=NULL WHERE id=?', (w['id'],))
+        log.info('watch %s: currency %s -> %s, max %s -> %s', w['id'], old, new, w.get('max_bid'),
+                 db.watch(w['id'])['max_bid'])
+    db.update_watch(w['id'], it, int(now))
+
+
 def apply_max(w, now, send=send):
     """After a price refresh: notify once when the bid passes the max; remove at max x OVER.
     Returns the watch, or None if it was removed."""
@@ -193,7 +212,7 @@ def tick(now, send=send, fetch=fetch_watch):
             w = db.watch(wid)
             try:
                 it = fetch(w)
-                db.update_watch(wid, it, int(now))
+                refresh(w, it, now)
                 w = db.watch(wid)
                 if w['end_ts'] > now:
                     try:
@@ -246,13 +265,13 @@ def check_bins(now, send=send, fetch=fetch_watch):
         try:
             if it is None or not it['available'] or 0 < it['end_ts'] <= now:
                 if it:
-                    db.update_watch(w['id'], it, int(now))
+                    refresh(w, it, now)
                 db.deactivate(w['id'])  # one message only, even if the send fails
                 send(f"🛑 <b>Sold or ended</b> (last price {shown_price(w, (it or w)['price'])})\n{link}")
                 continue
-            db.update_watch(w['id'], it, int(now))
+            refresh(w, it, now)
             old, new = ebay.price_value(w['price']), ebay.price_value(it['price'])
-            if old and new is not None and new < old:
+            if old and new is not None and new < old and ebay.currency(w['price']) == ebay.currency(it['price']):
                 send(f"📉 <b>Price drop</b>: {shown_price(w)} → <b>{shown_price(w, it['price'])}</b>"
                      f" (−{(old - new) / old:.0%})\n{link}")
         except Exception as e:
@@ -271,8 +290,8 @@ def check_max(now, send=send, fetch=fetch_watch):
         except Exception as e:
             log.warning('max-bid check %s failed: %s', w['item_id'], e)
             continue
-        db.update_watch(w['id'], it, int(now))
         try:
+            refresh(w, it, now)
             apply_max(db.watch(w['id']), now, send)
         except Exception as e:
             log.warning('max-bid notice %s failed: %s', w['item_id'], e)

@@ -84,11 +84,14 @@ def fetch(item_id, marketplace='EBAY_US'):
     r.raise_for_status()
     d = r.json()
     p = d.get('currentBidPrice') or d.get('price') or {}
+    # A foreign site shows a converted price (ebay.co.uk: 7.82 GBP for a US seller's 9.99 USD) that drifts with FX.
+    # Use the seller's own amount and currency, whichever eBay site the link came from.
+    value, cur = p.get('convertedFromValue') or p.get('value', '?'), p.get('convertedFromCurrency') or p.get('currency', '')
     stock = [a.get('estimatedAvailabilityStatus') for a in d.get('estimatedAvailabilities', [])]
     return dict(item_id=item_id, marketplace=marketplace, title=d.get('title', ''),
                 url=d.get('itemWebUrl') or f'https://www.ebay.com/itm/{item_id}',
                 image_url=(d.get('image') or {}).get('imageUrl', ''), end_ts=_ts(d.get('itemEndDate')),
-                price=f"{p.get('value', '?')} {p.get('currency', '')}".strip(), bids=int(d.get('bidCount') or 0),
+                price=f'{value} {cur}'.strip(), bids=int(d.get('bidCount') or 0),
                 auction='AUCTION' in d.get('buyingOptions', []),
                 available='OUT_OF_STOCK' not in stock)
 

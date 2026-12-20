@@ -326,6 +326,40 @@ class StateMachine(unittest.TestCase):
             self.assertIn('Current bid: <b>50.00 USD</b>', bot.alert_text(db.watch(w['id']), 15, END - 900),
                           'a failed rate lookup never blocks a reminder')
 
+    def test_fetch_uses_sellers_currency(self):
+        body = {'title': 'T', 'itemEndDate': '2026-12-30T10:00:00.000Z', 'buyingOptions': ['AUCTION'], 'bidCount': 2,
+                'currentBidPrice': {'value': '7.82', 'currency': 'GBP', 'convertedFromValue': '9.99', 'convertedFromCurrency': 'USD'}}
+        resp = mock.Mock(status_code=200, json=lambda: body, raise_for_status=lambda: None)
+        with mock.patch.object(ebay, 'token', return_value='t'), mock.patch.object(ebay.requests, 'get', return_value=resp):
+            self.assertEqual(ebay.fetch('327476281085', 'EBAY_GB')['price'], '9.99 USD')
+            del body['currentBidPrice']['convertedFromValue'], body['currentBidPrice']['convertedFromCurrency']
+            self.assertEqual(ebay.fetch('327476281085', 'EBAY_GB')['price'], '7.82 GBP', 'no conversion: as given')
+
+    def test_refresh_carries_max_and_show_cur_to_native_currency(self):
+        gb = lambda iid: item(iid) | {'price': '7.82 GBP'}
+        us = lambda iid: item(iid) | {'price': '9.99 USD'}
+        a = db.add_watch(gb('1' * 12), 'test', END - 3600, max_bid=8.0)                       # typed in GBP (old listing currency)
+        b = db.add_watch(gb('2' * 12), 'test', END - 3600, max_bid=40.0, max_input='200.00 MYR')  # typed in MYR
+        c = db.add_watch(gb('3' * 12), 'test', END - 3600, max_bid=11.75, max_input='15.00 USD')  # typed in USD
+        db.q("UPDATE watches SET show_cur='USD' WHERE id=?", (a,))
+        with mock.patch.object(ebay, 'convert', side_effect=lambda v, f, t: {('GBP', 'USD'): 1.27, ('MYR', 'USD'): .2222}[(f, t)] * v) as cv:
+            for wid, iid in ((a, '1'), (b, '2'), (c, '3')):
+                bot.refresh(db.watch(wid), us(iid * 12), END - 1800)
+        w = db.watch(a)
+        self.assertEqual((w['price'], w['max_bid'], w['max_input'], w['show_cur']), ('9.99 USD', 10.16, '8.00 GBP', None))
+        self.assertEqual((db.watch(b)['max_bid'], db.watch(b)['max_input']), (44.44, '200.00 MYR'), 're-derived from what was typed')
+        self.assertEqual((db.watch(c)['max_bid'], db.watch(c)['max_input']), (15.0, None), 'typed in USD: exact, no conversion')
+        self.assertEqual(cv.call_count, 2)
+        seen = []
+        bot.check_max(END - 1400, send=self.send, fetch=lambda w: seen.append(w['id']) or us(w['item_id'][0] * 12))
+        self.assertEqual(sorted(seen), sorted([a, b, c]), 'the max-bid check really ran')
+        self.assertEqual(self.sent, [], 'no false over-max alert after the switch (9.99 < 10.16)')
+        d = db.add_watch(gb('4' * 12), 'test', END - 3600, max_bid=8.0)
+        with mock.patch.object(ebay, 'convert', side_effect=ValueError('rates down')):
+            with self.assertRaises(ValueError):
+                bot.refresh(db.watch(d), us('4' * 12), END - 1800)
+        self.assertEqual((db.watch(d)['price'], db.watch(d)['max_bid']), ('7.82 GBP', 8.0), 'nothing half-migrated')
+
     def test_intake_sets_and_updates_max(self):
         with mock.patch.object(ebay, 'lookup', return_value=item()):
             r = bot.add_from_text('https://ebay.us/m/x 45', 'Sam', END - 3600)

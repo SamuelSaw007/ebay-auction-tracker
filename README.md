@@ -30,6 +30,12 @@ currency is converted once to the listing's currency at the ECB daily rate (fran
 message when the bid passes it, and the watch is removed once the bid is 20% over it. Re-paste a watched link with a
 new amount to change it.
 
+**Prices are in the seller's own currency**, whichever eBay site the link is from: an ebay.co.uk link to a US
+seller's item is tracked as `9.99 USD`, not eBay's converted `7.82 GBP` (which drifts with exchange rates even when
+nobody bids). The max bid is stored in that currency too. When a watch's currency changes on a refresh (e.g. watches
+added before this), its max bid is carried over first (re-derived from what was typed, or converted at the ECB rate),
+so no over-max alert fires by mistake; a display currency equal to the new one is cleared.
+
 **Notification currency:** put just a currency code after a link, e.g. `https://ebay.us/m/abc USD` (also `, usd`,
 `RM`; a bare `$` asks which dollar). That watch's Telegram messages (reminders, over-max and removal notices, price
 drops, `/list`, the 8pm digest) then show prices in that currency at the current ECB rate, with eBay's price in
